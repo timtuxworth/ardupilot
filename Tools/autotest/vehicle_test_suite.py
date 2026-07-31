@@ -4591,45 +4591,40 @@ class TestSuite(abc.ABC):
     def do_timesync_roundtrip(self, quiet=False, timeout_in_wallclock=False, mav=None):
         if not quiet:
             self.progress("Doing timesync roundtrip")
-        if mav is None or mav is self or mav is self.mav:
-            # Original single-MAV path
+        conn = mav if mav is not None else self.mav
+        if timeout_in_wallclock:
+            tstart = time.monotonic()
+        else:
+            tstart = self.get_sim_time(mav=mav)
+        timesync_cookie = (self.timesync_number << 32) | conn.source_system
+        conn.mav.timesync_send(0, timesync_cookie)
+        while True:
             if timeout_in_wallclock:
-                tstart = time.monotonic()
+                now = time.monotonic()
             else:
-                tstart = self.get_sim_time()
-            timesync_cookie = (self.timesync_number << 32) | self.mav.source_system
-            self.mav.mav.timesync_send(0, timesync_cookie)
-            while True:
-                if timeout_in_wallclock:
-                    now = time.monotonic()
-                else:
-                    now = self.get_sim_time_cached()
-                if now - tstart > 5:
-                    raise AutoTestTimeoutException("Did not get timesync response")
-                m = self.mav.recv_match(type='TIMESYNC', blocking=True, timeout=1)
-                if not quiet:
-                    self.progress("Received: %s" % str(m))
-                if m is None:
-                    continue
-                if m.tc1 == 0:
-                    self.progress("this is a timesync request, which we don't answer")
-                    continue
-                if m.ts1 != timesync_cookie:
-                    self.progress("this isn't the timesync request we just sent")
-                    continue
-                if m.get_srcSystem() != self.mav.target_system:
-                    self.progress("response from system other than our target (want=%u got=%u" %
-                                  (self.mav.target_system, m.get_srcSystem()))
-                    continue
-                # no component check ATM because we send broadcast...
-#            if m.get_srcComponent() != self.mav.target_component:
-#                self.progress("response from component other than our target (got=%u want=%u)" % (m.get_srcComponent(), self.mav.target_component))  # noqa
-#                continue
-                if not quiet:
-                    self.progress("Received TIMESYNC response after %fs" % (now - tstart))
-                self.timesync_number += 1
-                break
-            return
+                now = self.get_sim_time_cached(mav=mav)
+            if now - tstart > 5:
+                raise AutoTestTimeoutException("Did not get timesync response")
+            m = conn.recv_match(type='TIMESYNC', blocking=True, timeout=1)
+            if not quiet:
+                self.progress("Received: %s" % str(m))
+            if m is None:
+                continue
+            if m.tc1 == 0:
+                self.progress("this is a timesync request, which we don't answer")
+                continue
+            if m.ts1 != timesync_cookie:
+                self.progress("this isn't the timesync request we just sent")
+                continue
+            if m.get_srcSystem() != conn.target_system:
+                self.progress("response from system other than our target (want=%u got=%u" %
+                              (conn.target_system, m.get_srcSystem()))
+                continue
+            if not quiet:
+                self.progress("Received TIMESYNC response after %fs" % (now - tstart))
+            self.timesync_number += 1
+            break
+        return
 
     def log_filepath(self, lognum):
         '''return filepath to lognum (where lognum comes from LOG_ENTRY'''
