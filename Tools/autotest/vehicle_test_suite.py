@@ -12130,7 +12130,7 @@ class TestSuite(abc.ABC):
                 raise NotAchievedException(f"Received unexpected mission ack {self.dump_message_verbose(m)}")
 
             if verbose:
-                self.progress("Handling request for item %u/%u" % (m.seq, item_base + len(items)-1))
+                self.progress("Handling request for item %u/%u" % (m.seq, len(items)-1))
             if m.seq in sent:
                 self.progress("received duplicate request for item %u" % m.seq)
                 continue
