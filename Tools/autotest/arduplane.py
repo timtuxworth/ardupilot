@@ -18794,7 +18794,7 @@ return update, 200
             self.DO_CHANGE_ALTITUDE,
             self.SET_POSITION_TARGET_GLOBAL_INT_for_altitude,
             self.PlaneFollowAppletSanity,
-            Test(self.PlaneFollowApplet, speedup=10),
+            Test(self.PlaneFollowApplet, speedup=15),
             self.PlaneFollowAppletFollowOff,
             self.PreflightRebootComponent,
             self.PreflightRebootROMBootloader,
