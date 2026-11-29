@@ -418,6 +418,26 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
         self.wait_mode('QRTL', timeout=60)
         self.wait_disarmed(timeout=180)
 
+    def QRTLRadiusHandoffFromHover(self):
+        """Switch to QRTL from a hover inside RTL_RADIUS above Q_RTL_ALT."""
+        self.set_parameters({
+            "Q_RTL_MODE": 1,
+            "Q_RTL_ALT": 15,
+            "RTL_ALTITUDE": 60,
+            "RTL_RADIUS": 75,
+        })
+        self.takeoff(35, 'QLOITER')
+        self.set_rc(2, 1300)
+        self.wait_distance_to_home(25, 40, timeout=30)
+        self.set_rc(2, 1500)
+        self.wait_groundspeed(0, 1)
+        self.wait_distance_to_home(25, 60)
+        self.wait_altitude(30, 45, relative=True)
+
+        self.change_mode('RTL')
+        self.wait_mode('QRTL', timeout=4)
+        self.wait_disarmed(timeout=90)
+
     def QRTLGradualAltDescent(self):
         '''check gradual descent to RTL_ALTITUDE in QRTL'''
         qrtl_alt = 20
@@ -4739,6 +4759,7 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
             self.ParameterChecks,
             self.TestLogDownload,
             self.QRTLDistanceHandoff,
+            self.QRTLRadiusHandoffFromHover,
             self.QRTLGradualAltDescent,
             self.QAssist,
             self.CopterTailsitter,
