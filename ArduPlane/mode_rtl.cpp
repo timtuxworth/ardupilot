@@ -156,7 +156,8 @@ bool ModeRTL::switch_QRTL()
     const bool closing = is_positive(plane.ahrs.groundspeed_vector() * to_destination_ne);
     if (plane.nav_controller->reached_loiter_target() ||
          plane.current_loc.past_interval_finish_line(plane.prev_WP_loc, plane.next_WP_loc) ||
-         (closing && plane.auto_state.wp_distance < MAX(qrtl_radius, plane.quadplane.stopping_distance_m()))) {
+         plane.auto_state.wp_distance < qrtl_radius ||
+         (closing && plane.auto_state.wp_distance < plane.quadplane.stopping_distance_m())) {
         IGNORE_RETURN(plane.set_mode(plane.mode_qrtl, ModeReason::RTL_COMPLETE_SWITCHING_TO_VTOL_LAND_RTL));
         return true;
     }
