@@ -12594,6 +12594,25 @@ return run, 1000
 
     def _PlaneDAAHungTrapFires(self, alert_only, cancel=None):
         self.install_planedaa_scripts()
+        if cancel is not None:
+            # Cancellation needs an active trap. Seed only the timer after
+            # real avoidance starts so the normal code still raises HUNG
+            # and enters RTL. The other callers exercise natural detection.
+            with open(self.installed_script_path("planedaa.lua")) as f:
+                content = f.read()
+            declaration = "    local function hung_update()\n"
+            progress_check = "        if hung_best_m == nil or range_m < (hung_best_m - progress_m) then\n"
+            if content.count(declaration) != 1 or content.count(progress_check) != 1:
+                raise NotAchievedException("DAA cancellation timer injection point changed")
+            content = content.replace(declaration, "    local cancellation_timer_primed = false\n" + declaration)
+            injection = '''        if not cancellation_timer_primed then
+            cancellation_timer_primed = true
+            hung_best_m = range_m
+            hung_since_ms = now_ms - uint32_t(hung_alrt_s * 1000)
+            gcs:send_text(6, "DAA cancellation timer primed")
+        end
+'''
+            self.install_script_content("planedaa.lua", content.replace(progress_check, injection + progress_check))
 
         self.set_parameters({
             "SCR_ENABLE": 1,
@@ -12669,6 +12688,8 @@ return run, 1000
             except AutoTestTimeoutException:
                 raise NotAchievedException(why)
 
+        if cancel is not None:
+            require_text("DAA cancellation timer primed", "avoidance never started for trap cancellation", timeout=60)
         require_text(
             "HUNG: no progress",
             "avoidance orbited an unreachable waypoint without ever reporting it as hung",
