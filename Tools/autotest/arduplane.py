@@ -12652,12 +12652,13 @@ return run, 1000
         self.wait_ready_to_arm()
 
         self.set_parameters({
-            "WP_RADIUS": 20,            # the shortfall must not be swallowed by acceptance
+            "WP_RADIUS": 20,
+            "WP_MAX_RADIUS": 20,  # crossing the finish line outside this radius must not advance the mission
             "DAA_MARGIN_FENCE": margin_m,
             "DAA_HUNG_ALRT_S": 20,
             "DAA_TRAP_S": 0,  # latch the genuine HUNG event before the orbit geometry changes
-            "DAA_TRAP_ACT": 0 if alert_only else 1,  # RTL: no VTOL on this airframe, and it retargets to
-                                        # home - which is what the release rule must survive
+            # RTL retargets this fixed-wing airframe to home during the trap.
+            "DAA_TRAP_ACT": 0 if alert_only else 1,
             # The 100 m shortfall this test is built around (excl_radius/margin/
             # wp_from_centre above) was tuned against 1000 m probe/target-placement
             # distances - pin them explicitly rather than riding whatever DAA_LKAHD_M/
