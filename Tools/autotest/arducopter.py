@@ -12,6 +12,7 @@ import os
 import pathlib
 import re
 import shutil
+import socket
 import tempfile
 import time
 
@@ -8719,6 +8720,62 @@ class AutoTestCopter(vehicle_test_suite.TestSuite):
             p7=mavutil.mavlink.MAV_MOUNT_MODE_MAVLINK_TARGETING,
         )
         self.wait_mount_roll_pitch_yaw_deg(p=-30)
+
+    def MountSkyDroidModeRecovery(self):
+        """Verify UDP follow retries and lock restoration after a gimbal restart."""
+        def wait_for_mode(peer, mode):
+            # UDP can batch multiple TP frames into a single datagram.
+            command = b"2wPTZ" + mode
+            deadline = time.monotonic() + 5
+            remaining = deadline - time.monotonic()
+            while remaining > 0:
+                peer.settimeout(remaining)
+                try:
+                    packet = peer.recv(4096)
+                except socket.timeout:
+                    break
+                if command in packet:
+                    return
+                remaining = deadline - time.monotonic()
+            raise NotAchievedException("SkyDroid did not send PTZ mode %s" % mode.decode("ascii"))
+
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as peer:
+            peer.bind(("127.0.0.1", 0))
+            address = peer.getsockname()
+            self.set_parameters({
+                "MNT1_TYPE": 15,       # SkyDroid
+                "NET_ENABLE": 1,
+                "NET_P1_TYPE": 1,      # UDP client
+                "NET_P1_PROTOCOL": 8,  # gimbal
+                "NET_P1_IP0": 127,
+                "NET_P1_IP1": 0,
+                "NET_P1_IP2": 0,
+                "NET_P1_IP3": 1,
+                "NET_P1_PORT": address[1],
+            })
+            self.reboot_sitl()
+            self.run_cmd(
+                mavutil.mavlink.MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW,
+                p1=float("nan"), p2=float("nan"), p3=0, p4=0,
+            )
+            wait_for_mode(peer, b"06")
+            self.progress("Dropped the first follow command. Waiting for a retry.")
+            wait_for_mode(peer, b"06")
+
+            self.run_cmd(
+                mavutil.mavlink.MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW,
+                p1=float("nan"), p2=float("nan"), p3=0, p4=0,
+                p5=mavutil.mavlink.GIMBAL_MANAGER_FLAGS_YAW_LOCK,
+            )
+            wait_for_mode(peer, b"07")
+
+        # Restart the gimbal endpoint, discarding its previous mode and any queued
+        # datagrams, while leaving the autopilot and its lock request running.
+        self.delay_sim_time(0.2, reason="simulating gimbal restart")
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as peer:
+            peer.bind(address)
+            self.progress("Gimbal restarted. Waiting for the lock command.")
+            wait_for_mode(peer, b"07")
 
     def MountTopotekNetwork(self):
         '''test Topotek gimbal connected via a network port rather than a serial port'''
@@ -20792,6 +20849,7 @@ return update, 1000
             self.MountSkyDroid,
             self.MountSkyDroidC13,
             self.MountSkyDroidNetwork,
+            self.MountSkyDroidModeRecovery,
             self.MountViewPro,
             self.MountAVTCM62,
             self.MountAVTCM62Dual,
