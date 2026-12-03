@@ -25,7 +25,7 @@
    FOLLP_TURN_DEG - if the target is more than this many degrees left or right, assume it's turning
 --]]
 
-SCRIPT_VERSION = "4.8.0-089"
+SCRIPT_VERSION = "4.8.0-090"
 SCRIPT_NAME = "Plane Follow"
 SCRIPT_NAME_SHORT = "PFollow"
 
@@ -96,6 +96,7 @@ FOLL_OFS_Y = Parameter('FOLL_OFS_Y')
 local foll_sysid = FOLL_SYSID:get()
 local foll_ofs_y = FOLL_OFS_Y:get()
 local foll_alt_type = FOLL_ALT_TYPE:get()
+local now_alt_type_ms = now_ms
 
 -- Add these FOLLP_ parameters specifically for this script
 --[[
@@ -310,7 +311,7 @@ FOLLP_EXIT_SPD = bind_add_param("EXIT_SPD", 27, 5)
 --[[
     // @Param: FOLLP_EXIT_ALT
     // @DisplayName: Plane Follow Scripting lead landed altitude
-    // @Description: Follow exits to FOLLP_EXIT_MODE when the lead's altitude (in FOLL_ALT_TYPE frame) has been below this for 3 seconds. If FOLLP_EXIT_SPD is also set, both must be below. Not checked if FOLL_ALT_TYPE is absolute, or above terrain with no terrain data. 0 disables
+    // @Description: Follow exits to FOLLP_EXIT_MODE when the lead's altitude (in FOLL_ALT_TYPE frame) has been below this for 3 seconds. If FOLLP_EXIT_SPD is also set, both must be below. If FOLL_ALT_TYPE is absolute, or above terrain with no terrain data, the lead's height is unknown and landed detection is off. Use FOLL_ALT_TYPE 1 or 3, or set this to 0 to use FOLLP_EXIT_SPD alone. 0 disables
     // @Range: 0 500
     // @Units: m
 --]]
@@ -348,7 +349,7 @@ local function lead_below_exit_limits(target_location, target_velocity)
       if foll_alt_type == ALT_FRAME.GLOBAL or not lead_location:change_alt_frame(foll_alt_type) then
          -- or there is no terrain data, so the lead's altitude is unknown
          if not lead_landed_alt_warned then
-            gcs:send_text(MAV_SEVERITY.WARNING, SCRIPT_NAME_SHORT .. ": lead altitude unknown, FOLLP_EXIT_ALT not checked")
+            gcs:send_text(MAV_SEVERITY.WARNING, SCRIPT_NAME_SHORT .. ": lead alt unknown, landed check off")
             lead_landed_alt_warned = true
          end
          return false
@@ -814,9 +815,16 @@ function Update()
    ahrs_eas2tas = ahrs:get_EAS2TAS()
    windspeed_vector = ahrs:get_wind() or Vector3f()
 
+   -- refreshed while idle too, as enable() checks the lead against it
+   if (now_ms - now_alt_type_ms) > 5000 then
+      foll_alt_type = FOLL_ALT_TYPE:get()
+      now_alt_type_ms = now_ms
+   end
+
    simulate_failure.check()
    follow_mode.check()
    if not follow_mode.active() then
+      lead_landed_since_ms = nil
       return
    end
 
@@ -830,7 +838,6 @@ function Update()
    TURNING_ANGLE = FOLLP_TURN_DEG:get()
    hdg_ff_gain = constrain(FOLLP_HDG_FF:get(), 0, 2)
    foll_ofs_y = FOLL_OFS_Y:get()
-   foll_alt_type = FOLL_ALT_TYPE:get()
    use_wide_turns = FOLLP_WIDE_TURNS:get()
    -- refresh the crosstrack gains every 5 seconds, it is not urgent that we know about changes
    if (now_ms - now_xt_params_ms) > 5000 then
@@ -853,6 +860,7 @@ function Update()
 
    local current_location = ahrs:get_location()
    if current_location == nil then
+      lead_landed_since_ms = nil
       return
    end
    local current_altitude = current_location:alt() * 0.01
