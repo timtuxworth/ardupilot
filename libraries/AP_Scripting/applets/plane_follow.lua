@@ -25,7 +25,7 @@
    FOLLP_TURN_DEG - if the target is more than this many degrees left or right, assume it's turning
 --]]
 
-SCRIPT_VERSION = "4.8.0-088"
+SCRIPT_VERSION = "4.8.0-089"
 SCRIPT_NAME = "Plane Follow"
 SCRIPT_NAME_SHORT = "PFollow"
 
@@ -152,7 +152,7 @@ FOLLP_TURN_DEG = bind_add_param("TURN_DEG", 6, 15)
 --[[
     // @Param: FOLLP_DIST_CLOSE
     // @DisplayName: Plane Follow Scripting Close Distance
-    // @Description: When closer than this distance assume we track by heading
+    // @Description: When closer than this distance assume we track by heading. A target more than 4 times this distance away is steered at by position, ignoring its heading and roll
     // @Range: 0 100
     // @Units: m
 --]]
@@ -1013,7 +1013,7 @@ function Update()
    -- The desired heading needs a PID controller for crosstrack, but only when it gets close.
    local xt_dt = (now_ms - now_heading_ms):tofloat() * 0.001
    now_heading_ms = now_ms
-   if close or too_close_follow_up > 0 then
+   if not target_is_far and (close or too_close_follow_up > 0) then
       if not xt_pid_active or xt_dt <= 0 or xt_dt > 1.0 then
          -- first sample after being inactive: discard stale state
          xt_pid:reset(cross_track_distance)
