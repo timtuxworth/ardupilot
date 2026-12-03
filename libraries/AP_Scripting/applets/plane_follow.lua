@@ -25,7 +25,7 @@
    FOLLP_TURN_DEG - if the target is more than this many degrees left or right, assume it's turning
 --]]
 
-SCRIPT_VERSION = "4.8.0-094"
+SCRIPT_VERSION = "4.8.0-095"
 SCRIPT_NAME = "Plane Follow"
 SCRIPT_NAME_SHORT = "PFollow"
 
@@ -825,6 +825,8 @@ function Update()
    -- refreshed while idle too, as enable() checks the lead against foll_alt_type
    if (now_ms - now_params_ms) > PARAM_REFRESH_MS then
       foll_alt_type = FOLL_ALT_TYPE:get()
+      foll_ofs_y = FOLL_OFS_Y:get()
+      use_wide_turns = FOLLP_WIDE_TURNS:get()
       xt_pid.kp = FOLLP_XT_P:get()
       xt_pid.ki = FOLLP_XT_I:get()
       xt_pid.kd = FOLLP_XT_D:get()
@@ -849,8 +851,6 @@ function Update()
    OVERSHOOT_ANGLE = FOLLP_OVRSHT_DEG:get()
    TURNING_ANGLE = FOLLP_TURN_DEG:get()
    hdg_ff_gain = constrain(FOLLP_HDG_FF:get(), 0, 2)
-   foll_ofs_y = FOLL_OFS_Y:get()
-   use_wide_turns = FOLLP_WIDE_TURNS:get()
 
    --[[
       get the current navigation target. 
