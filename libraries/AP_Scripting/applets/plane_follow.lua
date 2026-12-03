@@ -25,7 +25,7 @@
    FOLLP_TURN_DEG - if the target is more than this many degrees left or right, assume it's turning
 --]]
 
-SCRIPT_VERSION = "4.8.0-088"
+SCRIPT_VERSION = "4.8.0-089"
 SCRIPT_NAME = "Plane Follow"
 SCRIPT_NAME_SHORT = "PFollow"
 
@@ -297,6 +297,24 @@ FOLLP_REFRESH = bind_add_param("REFRESH", 25, 0.05)
     // @Range: 0 2
 --]]
 FOLLP_HDG_FF = bind_add_param("HDG_FF", 26, 1.0)
+
+--[[
+    // @Param: FOLLP_EXIT_SPD
+    // @DisplayName: Plane Follow Scripting lead landed speed
+    // @Description: Follow exits to FOLLP_EXIT_MODE when the lead's groundspeed has been below this for 3 seconds. If FOLLP_EXIT_ALT is also set, both must be below. 0 disables
+    // @Range: 0 30
+    // @Units: m/s
+--]]
+FOLLP_EXIT_SPD = bind_add_param("EXIT_SPD", 27, 5)
+
+--[[
+    // @Param: FOLLP_EXIT_ALT
+    // @DisplayName: Plane Follow Scripting lead landed altitude
+    // @Description: Follow exits to FOLLP_EXIT_MODE when the lead's altitude (in FOLL_ALT_TYPE frame) has been below this for 3 seconds. If FOLLP_EXIT_SPD is also set, both must be below. Not checked if FOLL_ALT_TYPE is absolute, or above terrain with no terrain data. 0 disables
+    // @Range: 0 500
+    // @Units: m
+--]]
+FOLLP_EXIT_ALT = bind_add_param("EXIT_ALT", 28, 10)
 GUIDED_P = Parameter('GUIDED_P')
 
 local refresh_rate = FOLLP_REFRESH:get()
@@ -309,6 +327,38 @@ local lost_target_countdown = LOST_TARGET_TIMEOUT
 
 local fail_mode = FOLLP_FAIL_MODE:get()
 local exit_mode = FOLLP_EXIT_MODE:get()
+
+local LEAD_LANDED_S = 3
+local lead_landed_since_ms = nil
+local lead_landed_alt_warned = false
+
+-- true when the lead is below FOLLP_EXIT_SPD and/or FOLLP_EXIT_ALT, whichever are set
+local function lead_below_exit_limits(target_location, target_velocity)
+   local exit_spd = FOLLP_EXIT_SPD:get()
+   local exit_alt = FOLLP_EXIT_ALT:get()
+   if exit_spd <= 0 and exit_alt <= 0 then
+      return false
+   end
+   if exit_spd > 0 and target_velocity:xy():length() >= exit_spd then
+      return false
+   end
+   if exit_alt > 0 then
+      -- an absolute altitude says nothing about being near the ground
+      local lead_location = target_location:copy()
+      if foll_alt_type == ALT_FRAME.GLOBAL or not lead_location:change_alt_frame(foll_alt_type) then
+         -- or there is no terrain data, so the lead's altitude is unknown
+         if not lead_landed_alt_warned then
+            gcs:send_text(MAV_SEVERITY.WARNING, SCRIPT_NAME_SHORT .. ": lead altitude unknown, FOLLP_EXIT_ALT not checked")
+            lead_landed_alt_warned = true
+         end
+         return false
+      end
+      if lead_location:alt() * 0.01 >= exit_alt then
+         return false
+      end
+   end
+   return true
+end
 
 local use_wide_turns = FOLLP_WIDE_TURNS:get()
 
@@ -614,10 +664,17 @@ local follow_mode = {
          gcs:send_text(MAV_SEVERITY.ERROR, SCRIPT_NAME_SHORT .. ": must be armed")
          return
       end
+      -- don't start following a lead that is already below the exit limits, it would only exit again
+      local enable_location, enable_velocity = follow:get_target_location_and_velocity()
+      if enable_location ~= nil and enable_velocity ~= nil and lead_below_exit_limits(enable_location, enable_velocity) then
+         gcs:send_text(MAV_SEVERITY.ERROR, SCRIPT_NAME_SHORT .. ": lead below exit limits")
+         return
+      end
       -- Follow enabled - switch to guided mode but only if armed 
       vehicle:set_mode(FLIGHT_MODE.GUIDED)
       follow_mode.enabled = true
       lost_target_countdown = LOST_TARGET_TIMEOUT
+      lead_landed_since_ms = nil
       pid_controller_distance.reset()
       pid_controller_velocity.reset()
       xt_pid:reset()
@@ -822,6 +879,7 @@ function Update()
             return "no vehicle nav target"
          end
       end
+      lead_landed_since_ms = nil
       lost_target_countdown = lost_target_countdown - 1
       if lost_target_countdown <= 0 then
          follow_mode.enabled = false
@@ -841,6 +899,20 @@ function Update()
       -- have a good target so reset the countdown 
       lost_target_countdown = LOST_TARGET_TIMEOUT
       now_follow_lost_ms = now_ms
+   end
+
+   if lead_below_exit_limits(target_location, target_velocity) then
+      if lead_landed_since_ms == nil then
+         lead_landed_since_ms = now_ms
+      elseif (now_ms - lead_landed_since_ms):tofloat() > LEAD_LANDED_S * 1000 then
+         follow_mode.enabled = false
+         lead_landed_since_ms = nil
+         vehicle:set_mode(exit_mode)
+         gcs:send_text(MAV_SEVERITY.INFO, SCRIPT_NAME_SHORT .. ": lead landed, follow exited")
+         return
+      end
+   else
+      lead_landed_since_ms = nil
    end
 
    -- calculate the target_distance from target distance offset so we don't need to call get_target_dist_and_vel_NED
