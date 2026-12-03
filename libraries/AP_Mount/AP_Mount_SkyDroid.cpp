@@ -13,6 +13,7 @@
 extern const AP_HAL::HAL& hal;
 
 #define AP_MOUNT_SKYDROID_UPDATE_INTERVAL_MS 100                 // push our attitude to the gimbal, and step the 1hz request loop, at this interval - target angles/rates are sent every update() call instead, at the full 50hz (see update()'s comment)
+static constexpr uint32_t LOCK_REFRESH_INTERVAL_MS = 1000;
 #define AP_MOUNT_SKYDROID_HEALTH_TIMEOUT_MS  1000                // timeout for health (based on attitude reports from gimbal)
 #define AP_MOUNT_SKYDROID_ATTITUDE_RATE_HZ   50                  // rate we ask the gimbal to stream its attitude to us (matches the 50hz rate AP_Mount::update() is actually called at; doc allows up to 100hz)
 
@@ -464,7 +465,7 @@ void AP_Mount_SkyDroid::send_target_angles(const MountAngleTarget& angle_rad)
 // confirmed to move this hardware (GSM is silently ignored)
 void AP_Mount_SkyDroid::send_target_rates(const MountRateTarget& rate_rads)
 {
-    // set gimbal's lock state if it has changed
+    // set or refresh the gimbal's lock state
     set_gimbal_lock(rate_rads.yaw_is_ef);
 
     // GSY's sign is inverted vs AP_Mount's convention (confirmed on real hardware: a
@@ -624,27 +625,24 @@ void AP_Mount_SkyDroid::gimbal_model_analyse()
 // lock is false to follow / maintain a body-frame target
 bool AP_Mount_SkyDroid::set_gimbal_lock(bool lock)
 {
-    // _last_lock defaults false, which is indistinguishable from "we've already
-    // confirmed the gimbal is in follow mode" unless we also track whether a mode
-    // has actually been sent yet - without _lock_sent, the very first call (always
-    // requesting follow, false) would silently no-op instead of sending anything
-    if (_lock_sent && _last_lock == lock) {
+    // A successful local write does not confirm delivery. Refresh the requested
+    // mode so a lost UDP packet or an independent gimbal reboot can recover.
+    const uint32_t now_ms = AP_HAL::millis();
+    if (_lock_sent && _last_lock == lock && now_ms - _last_lock_send_ms < LOCK_REFRESH_INTERVAL_MS) {
         return true;
     }
 
     // send message and update lock state.  PTZ data: 0x06 = follow, 0x07 = lock head
     if (send_fixedlen_packet(AddressByte::GIMBAL, AP_MOUNT_SKYDROID_ID3CHAR_GIMBAL_MODE, true, lock ? 0x07 : 0x06)) {
         _last_lock = lock;
+        _last_lock_send_ms = now_ms;
         _lock_sent = true;
         return true;
     }
     return false;
 }
 
-// send the gimbal's own one-shot "center" command.  Deliberately not deduped like
-// set_gimbal_lock() above - unlike lock/follow (a persistent mode we don't want to
-// keep re-sending), center is a one-shot action that should fire every time the
-// mode is (re)selected, same as every other RETRACT/NEUTRAL backend's behaviour
+// Send the gimbal's "center" command for the active retract or neutral target.
 bool AP_Mount_SkyDroid::send_center_command()
 {
     return send_fixedlen_packet(AddressByte::GIMBAL, AP_MOUNT_SKYDROID_ID3CHAR_GIMBAL_MODE, true, 0x05);
