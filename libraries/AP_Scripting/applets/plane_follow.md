@@ -110,9 +110,8 @@ FOLLP_EXIT_ALT is also non zero the lead must be below both. 0 disables.
 Default 10 m. When non zero, follow exits to FOLLP_EXIT_MODE once the lead's altitude, in the
 FOLL_ALT_TYPE frame, has been below this value for 3 seconds. If FOLLP_EXIT_SPD is
 also non zero the lead must be below both. 0 disables. If FOLL_ALT_TYPE is absolute,
-or above terrain with no terrain data, the altitude is unknown, so landed detection is off
-(the speed test is not used either) and a warning is sent once. Use FOLL_ALT_TYPE 1 or 3,
-or set FOLLP_EXIT_ALT to 0 to detect a landed lead by speed alone.
+or above terrain with no terrain data, the lead's height above home is used instead and a
+warning is sent once. If home is not known either, only FOLLP_EXIT_SPD is used.
 
 Follow will not start while the lead is already below these limits. The script sends
 "lead below exit limits" and stays in the current mode.

@@ -15505,6 +15505,30 @@ return update, 200
             lead_lands=True,
         )
 
+    def PlaneFollowAppletLeadLandsAbsAlt(self):
+        '''Test plane_follow.lua exits follow when the lead lands with an absolute FOLL_ALT_TYPE'''
+        self.run_plane_follow_applet(
+            FOLL_OFS_TYPE=1,
+            FOLL_OFS_X=-35,
+            FOLL_OFS_Y=10,
+            follower_params={
+                "FOLL_ALT_TYPE": 0,
+                "ROLL_LIMIT_DEG": 40,
+                "RLL2SRV_TCONST": 0.6,
+                "NAVL1_PERIOD": 19,
+                "NAVL1_DAMPING": 0.9,
+                "AIRSPEED_MIN": 19,
+                "AIRSPEED_MAX": 26,
+            },
+            target_params={
+                "ROLL_LIMIT_DEG": 20,
+                "RLL2SRV_TCONST": 0.6,
+                "NAVL1_PERIOD": 19,
+                "NAVL1_DAMPING": 0.9,
+            },
+            lead_lands=True,
+        )
+
     def run_plane_follow_applet(self, FOLL_OFS_TYPE=0, FOLL_OFS_X=50, FOLL_OFS_Y=0, enforce_offset=True,
                                 follower_params=None, target_params=None, lead_roll_wobble_deg=0,
                                 max_roll_amplification=None, max_turn_heading_error_deg=None, far_lead_turn=False,
@@ -17684,6 +17708,7 @@ return update, 200
             Test(self.PlaneFollowAppletTurnOffset, speedup=10),
             Test(self.PlaneFollowAppletFarLeadTurn, speedup=10),
             Test(self.PlaneFollowAppletLeadLands, speedup=10),
+            Test(self.PlaneFollowAppletLeadLandsAbsAlt, speedup=10),
             self.AVAILABLE_MODES,
             self.MAVLinkCommandRejections,
             self.MAV_CMD_GUIDED_CHANGE_HEADING,
