@@ -25,7 +25,7 @@
    FOLLP_TURN_DEG - if the target is more than this many degrees left or right, assume it's turning
 --]]
 
-SCRIPT_VERSION = "4.8.0-092"
+SCRIPT_VERSION = "4.8.0-094"
 SCRIPT_NAME = "Plane Follow"
 SCRIPT_NAME_SHORT = "PFollow"
 
@@ -311,7 +311,7 @@ FOLLP_EXIT_SPD = bind_add_param("EXIT_SPD", 27, 5)
 --[[
     // @Param: FOLLP_EXIT_ALT
     // @DisplayName: Plane Follow Scripting lead landed altitude
-    // @Description: Follow exits to FOLLP_EXIT_MODE when the lead's altitude (in FOLL_ALT_TYPE frame) has been below this for 3 seconds. If FOLLP_EXIT_SPD is also set, both must be below. If FOLL_ALT_TYPE is absolute, or above terrain with no terrain data, height above home is used. If home is not known either, only FOLLP_EXIT_SPD is used. 0 disables
+    // @Description: Follow exits to FOLLP_EXIT_MODE when the lead's altitude (in FOLL_ALT_TYPE frame) has been below this for 3 seconds. If FOLLP_EXIT_SPD is also set, both must be below. If FOLL_ALT_TYPE is absolute, height above home is used, or only FOLLP_EXIT_SPD if home is not known. If FOLL_ALT_TYPE is above home or above terrain and that height is unavailable, the lead is treated as lost. 0 disables
     // @Range: 0 500
     // @Units: m
 --]]
@@ -344,13 +344,11 @@ local function lead_below_exit_limits(target_location, target_velocity)
       return false
    end
    if exit_alt > 0 then
-      -- an absolute altitude says nothing about being near the ground, so use height above home instead
+      -- the lead's location is in the FOLL_ALT_TYPE frame. An absolute altitude says nothing about
+      -- being near the ground, so use height above home instead
       local lead_location = target_location:copy()
-      local frame = foll_alt_type
-      if frame == ALT_FRAME.GLOBAL or not lead_location:change_alt_frame(frame) then
-         -- no terrain data either
-         frame = ALT_FRAME.RELATIVE
-         if not lead_location:change_alt_frame(frame) then
+      if lead_location:get_alt_frame() == ALT_FRAME.GLOBAL then
+         if not lead_location:change_alt_frame(ALT_FRAME.RELATIVE) then
             -- no home, the lead's height is unknown: speed alone decides
             if not lead_landed_alt_warned then
                gcs:send_text(MAV_SEVERITY.WARNING, SCRIPT_NAME_SHORT .. ": lead alt unknown, using speed only")
