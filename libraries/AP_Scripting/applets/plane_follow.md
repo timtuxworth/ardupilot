@@ -99,6 +99,23 @@ as the error. This is the D gain for the "V" PID controller.
 
 Time to "lookahead" when calculating distance errors.
 
+### FOLLP_EXIT_SPD
+
+Default 5 m/s. When non zero, follow exits to FOLLP_EXIT_MODE once the lead's groundspeed has been
+below this value for 3 seconds, which is how a landed lead is detected. If
+FOLLP_EXIT_ALT is also non zero the lead must be below both. 0 disables.
+
+### FOLLP_EXIT_ALT
+
+Default 10 m. When non zero, follow exits to FOLLP_EXIT_MODE once the lead's altitude, in the
+FOLL_ALT_TYPE frame, has been below this value for 3 seconds. If FOLLP_EXIT_SPD is
+also non zero the lead must be below both. 0 disables. If FOLL_ALT_TYPE is absolute,
+or above terrain with no terrain data, the altitude is unknown, so nothing is checked
+and a warning is sent once.
+
+Follow will not start while the lead is already below these limits. The script sends
+"lead below exit limits" and stays in the current mode.
+
 ## Operation
 
 Enable Lua scripting by setting `SCR_ENABLE = 1` on the FOLLOW plane.
