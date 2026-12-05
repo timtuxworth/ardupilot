@@ -1064,6 +1064,7 @@ function Update()
 
    local target_altitude = 0.0
    local frame_type_log = foll_alt_type
+   ---@type integer|'0'|'1'|'2'|'3'
    local target_frame = foll_alt_type
 
    if altitude_override ~= 0 then
