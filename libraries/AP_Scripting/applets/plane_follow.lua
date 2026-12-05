@@ -25,7 +25,7 @@
    FOLLP_TURN_DEG - if the target is more than this many degrees left or right, assume it's turning
 --]]
 
-SCRIPT_VERSION = "4.8.0-095"
+SCRIPT_VERSION = "4.8.0-096"
 SCRIPT_NAME = "Plane Follow"
 SCRIPT_NAME_SHORT = "PFollow"
 
@@ -1064,13 +1064,17 @@ function Update()
 
    local target_altitude = 0.0
    local frame_type_log = foll_alt_type
+   local target_frame = foll_alt_type
 
    if altitude_override ~= 0 then
       target_altitude = altitude_override
       frame_type_log = -1
    elseif target_location_offset ~= nil then
-      -- change the incoming altitude frame from the target_vehicle to the frame this vehicle wants
-      target_location_offset:change_alt_frame(foll_alt_type)
+      -- change the incoming altitude frame from the target_vehicle to the frame this vehicle wants,
+      -- if that is not possible (e.g. no terrain data) send the altitude in the frame it is in
+      if not target_location_offset:change_alt_frame(foll_alt_type) then
+         target_frame = target_location_offset:get_alt_frame()
+      end
       target_altitude = target_location_offset:alt() * 0.01
    end
 
@@ -1133,7 +1137,7 @@ function Update()
 
    -- Finally after all the calculations - send the target heading, altitude and airspeed to AP
    set_vehicle_heading({heading = desired_heading})
-   set_vehicle_target_altitude({alt = target_altitude, frame = foll_alt_type}) -- pass altitude in meters (location has it in cm)
+   set_vehicle_target_altitude({alt = target_altitude, frame = target_frame}) -- pass altitude in meters (location has it in cm)
    set_vehicle_speed({speed = constrain(airspeed_new, airspeed_min, airspeed_max)})
 
    -- now log everything
