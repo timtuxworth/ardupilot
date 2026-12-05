@@ -25,7 +25,7 @@
    FOLLP_TURN_DEG - if the target is more than this many degrees left or right, assume it's turning
 --]]
 
-SCRIPT_VERSION = "4.8.0-097"
+SCRIPT_VERSION = "4.8.0-098"
 SCRIPT_NAME = "Plane Follow"
 SCRIPT_NAME_SHORT = "PFollow"
 
@@ -331,6 +331,7 @@ local exit_mode = FOLLP_EXIT_MODE:get()
 
 local LEAD_LANDED_S = 3
 local lead_landed_since_ms = nil
+local lead_landed_sysid = nil
 local lead_landed_alt_warned = false
 
 -- true when the lead is below FOLLP_EXIT_SPD and/or FOLLP_EXIT_ALT, whichever are set
@@ -913,8 +914,10 @@ function Update()
    end
 
    if lead_below_exit_limits(target_location, target_velocity) then
-      if lead_landed_since_ms == nil then
+      local lead_sysid = follow:get_target_sysid()
+      if lead_landed_since_ms == nil or lead_landed_sysid ~= lead_sysid then
          lead_landed_since_ms = now_ms
+         lead_landed_sysid = lead_sysid
       elseif (now_ms - lead_landed_since_ms):tofloat() > LEAD_LANDED_S * 1000 then
          follow_mode.enabled = false
          lead_landed_since_ms = nil
@@ -1063,6 +1066,7 @@ function Update()
    end
 
    local target_altitude = 0.0
+   ---@type integer|'0'|'1'|'2'|'3'|-1
    local frame_type_log = foll_alt_type
    ---@type integer|'0'|'1'|'2'|'3'
    local target_frame = foll_alt_type
@@ -1075,6 +1079,7 @@ function Update()
       -- if that is not possible (e.g. no terrain data) send the altitude in the frame it is in
       if not target_location_offset:change_alt_frame(foll_alt_type) then
          target_frame = target_location_offset:get_alt_frame()
+         frame_type_log = target_frame
       end
       target_altitude = target_location_offset:alt() * 0.01
    end
