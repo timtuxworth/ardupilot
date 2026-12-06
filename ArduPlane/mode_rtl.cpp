@@ -151,7 +151,10 @@ bool ModeRTL::switch_QRTL()
         qrtl_radius = abs(plane.aparm.loiter_radius);
     }
 
-    // The stopping distance uses total groundspeed, so check that we are closing on the destination.
+    // In RTL, a QuadPlane can switch to QRTL inside the RTL radius, which
+    // falls back to the waypoint loiter radius when RTL_RADIUS is zero.
+    // The stopping distance also allows a handoff, but it uses total
+    // groundspeed, so require progress toward the RTL destination for that check.
     const Vector2f to_destination_ne = plane.current_loc.get_distance_NE(plane.next_WP_loc);
     const bool closing = is_positive(plane.ahrs.groundspeed_vector() * to_destination_ne);
     if (plane.nav_controller->reached_loiter_target() ||
