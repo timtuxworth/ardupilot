@@ -27801,9 +27801,9 @@ mavlink:block_command(31000)
 local targets = {false, false, 0, 7, 255, 256, 70000, 0x7fffffff,
                  0x80000000, 0xffffffff, uint32_t(0xffffffff), 256}
 local function update()
-    local raw, chan = mavlink:receive_chan()
-    if raw then
-        local msg = msgs.decode(raw, {[76]='COMMAND_LONG'})
+    local header, payload, chan = mavlink:receive_message()
+    if header then
+        local msg = msgs.decode_payload(header, payload, {[76]='COMMAND_LONG'})
         if msg and msg.command == 31000 then
             local case = math.floor(msg.param1)
             local payload = string.pack('<HBBi4BB', 31000, 0, 0, case, 99, 190)
@@ -27845,6 +27845,47 @@ return update()
                 raise NotAchievedException("Incorrect Lua target header")
             if reply.get_payload().ljust(10, b'\0')[8] != (255 if wide else target):
                 raise NotAchievedException("Incorrect Lua payload target")
+
+    def LuaMAVLinkReceiveChanLegacy(self):
+        """The deprecated Lua receive_chan warns, and only returns messages from 8-bit system IDs."""
+        self.set_parameter('SCR_ENABLE', 1)
+        self.install_mavlink_module_context('MAVLink')
+        self.install_script_content_context('mavlink-legacy.lua', """
+local msgs = require('MAVLink/mavlink_msgs')
+mavlink:init(8, 1)
+mavlink:register_rx_msgid(76)
+mavlink:block_command(31001)
+local count = 0
+local function update()
+    local raw = mavlink:receive_chan()
+    if raw then
+        local msg = msgs.decode(raw, {[76]='COMMAND_LONG'})
+        if msg and msg.command == 31001 then
+            count = count + 1
+            gcs:send_text(6, string.format("legacy n=%d param1=%d sysid=%d", count, msg.param1, msg.sysid))
+        end
+    end
+    return update, 20
+end
+return update()
+""")
+        self.context_collect('STATUSTEXT')
+        self.reboot_sitl()
+        self.wait_ready_to_arm()
+        self.wait_statustext("Scripting: receive_chan deprecated", check_context=True)
+
+        old_srcSystem = self.mav.mav.srcSystem
+        try:
+            # a 32-bit system ID can not be represented, the message is dropped
+            self.mav.mav.srcSystem = 70000
+            self.mav.mav.command_long_send(self.sysid_thismav(), 1, 31001, 0, 1, 0, 0, 0, 0, 0, 0)
+            self.wait_statustext("Scripting: 32-bit ID msg dropped", check_context=True)
+            # then the next message is still returned
+            self.mav.mav.srcSystem = old_srcSystem
+            self.mav.mav.command_long_send(self.sysid_thismav(), 1, 31001, 0, 2, 0, 0, 0, 0, 0, 0)
+            self.wait_statustext("legacy n=1 param1=2 sysid=%u" % old_srcSystem, check_context=True)
+        finally:
+            self.mav.mav.srcSystem = old_srcSystem
 
     def LuaParamLockdown(self):
         '''test param-lockdown.lua applet'''
@@ -28514,6 +28555,7 @@ return update, 1000
             self.FenceRelativeToOriginMinAlt,
             self.mission_NAV_LOITER_TURNS_direction,
             self.LuaMAVLinkTarget,
+            self.LuaMAVLinkReceiveChanLegacy,
             self.LuaParamLockdown,
             Test(self.GyroFFTHarmonic, attempts=4, speedup=8),
             Test(self.GyroFFTAverage, attempts=1, speedup=8),

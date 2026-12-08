@@ -14,10 +14,10 @@ mavlink.init(10, 1)
 mavlink.register_rx_msgid(heartbeat_msgid)
 local test_named_value = 0.0
 function update()
-    local msg,chan,timestamp_ms = mavlink.receive_chan()
-    if msg then
+    local header,payload,chan,timestamp_ms = mavlink.receive_message()
+    if header then
         gcs:send_text(6, string.format("Received message on channel %d at %s", chan, tostring(timestamp_ms)))
-        local parsed_msg = mavlink_msgs.decode(msg, msg_map)
+        local parsed_msg = mavlink_msgs.decode_payload(header, payload, msg_map)
         if parsed_msg.msgid == heartbeat_msgid then
             gcs:send_text(6, string.format("Received heartbeat from %d", parsed_msg.sysid))
         end
