@@ -74,6 +74,7 @@ for _, source in ipairs({42, 255, 256, 70000, 0x7fffffff, 0x80000000, 0xffffffff
         -- The binding replaces the payload placeholder and supplies the header.
         assert(target == 0 and target_component == component, script)
         local reply_target = reply.target_system
+        ---@diagnostic disable-next-line: undefined-field
         if type(reply_target) == 'userdata' then reply_target = reply_target:toint() end
         assert((reply_target & 0xffffffff) == (source & 0xffffffff), script)
     end
