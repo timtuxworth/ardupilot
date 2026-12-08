@@ -130,7 +130,7 @@ public:
 #endif
 
     // Because the script parses the C structure we need to convert to the 8bit sysid struct to maintain compatibility with scripts
-    // Scripts can ask for the full structure with 32bit sysid support by passing true to receive_chan
+    // Scripts should use receive_message, which does not depend on a structure layout
     struct PACKED mavlink_message_t_original {
         uint16_t checksum;      ///< sent at end of packet
         uint8_t magic;          ///< protocol magic marker

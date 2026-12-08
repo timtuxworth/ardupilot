@@ -4106,7 +4106,7 @@ function remove(filename) end
 -- MAVLink message interface can send and receive binary messages
 mavlink = {}
 
--- Initializes scripting MAVLink bufffer, check for items in the buffer with `receive_chan`
+-- Initializes scripting MAVLink bufffer, check for items in the buffer with `receive_message`
 ---@param msg_queue_length uint32_t_ud|integer|number -- Larger que allows script to deal with bursts of incomming messages or check for received messages less often
 ---@param num_rx_msgid uint32_t_ud|integer|number -- Number of unique messages to be received, register ids with `register_rx_msgid`
 function mavlink:init(msg_queue_length, num_rx_msgid) end
@@ -4116,16 +4116,23 @@ function mavlink:init(msg_queue_length, num_rx_msgid) end
 ---@return boolean -- false if id has been registered already
 function mavlink:register_rx_msgid(msg_id) end
 
+-- receives a mavlink message marked for receive using mavlink:register_rx_msgid, as a table of header fields and the payload bytes.
+-- Decode the result using mavlink_msgs.decode_payload(header, payload, msg_map), this does not depend on the layout of a structure in the firmware and supports 32-bit system IDs.
+-- Header keys: msgid, compid, magic, seq, incompat_flags, compat_flags, checksum, sysid (uint32_t_ud), target_sysid (uint32_t_ud, only with the 32-bit target header), and signature (13 bytes, only if signed).
+---@return table|nil -- header
+---@return string -- payload bytes as received, MAVLink 2 trailing zeros are not restored
+---@return number -- mavlink channel
+---@return uint32_t_ud -- receive_timestamp
+function mavlink:receive_message() end
+
+-- DEPRECATED, use mavlink:receive_message
 -- receives mavlink message marked for receive using mavlink:register_rx_msgid
--- By default only messages from 8-bit system IDs (0 to 255) are received, messages from larger system IDs
--- or using the extended 32-bit source or target headers are discarded.
--- Pass true to receive all messages in the larger 32-bit system ID layout, the version of the MAVLink parsing module
--- mavlink_msgs.lua must match the format of messages received. It is recommended to move onto the 32-bit version, it is backwards compatible with non 32-bit IDs.
----@param sysid32? boolean -- true to receive messages with 32-bit system ID support, defaults to false
+-- The message is returned as the bytes of a C structure with an 8-bit system ID, to be decoded using mavlink_msgs.decode.
+-- Messages from system IDs above 255 or using the 32-bit source or target headers can not be represented and are discarded.
 ---@return string -- bytes
 ---@return number -- mavlink channel
 ---@return uint32_t_ud -- receive_timestamp
-function mavlink:receive_chan(sysid32) end
+function mavlink:receive_chan() end
 
 -- sends mavlink message, to use this function the call should be like this:
 -- mavlink:send_chan(chan, mavlink_msgs.encode("MSG_NAME", {param1 = value1, param2 = value2, ...}))
