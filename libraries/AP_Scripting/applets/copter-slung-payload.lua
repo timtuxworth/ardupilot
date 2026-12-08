@@ -321,11 +321,12 @@ function update()
 
     -- consume all available mavlink messages
     local payload_update_received = false
-    local msg
+    local header
     repeat
-        msg, _ = mavlink:receive_chan()
-        if (msg ~= nil) then
-            local parsed_msg = mavlink_msgs.decode(msg, msg_map)
+        local payload
+        header, payload = mavlink:receive_message()
+        if (header ~= nil) then
+            local parsed_msg = mavlink_msgs.decode_payload(header, payload, msg_map)
             if (parsed_msg ~= nil) then
                 if parsed_msg.msgid == GLOBAL_POSITION_INT_ID then
                     if handle_global_position_int(parsed_msg) then
@@ -334,7 +335,7 @@ function update()
                 end
             end
         end
-    until msg == nil
+    until header == nil
 
     -- warn user on loss of recovery of telemetry from payload
     local payload_timeout = millis() - payload_loc_update_ms > PAYLOAD_UPDATE_TIMEOUT_MS
