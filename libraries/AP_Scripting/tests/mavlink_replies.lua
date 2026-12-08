@@ -13,7 +13,7 @@ mavlink = {
         local msg = pending
         pending = nil
         if msg == nil then return nil end
-        return msg.header, msg.payload, 0
+        return msg.frame, 0
     end,
     send_chan = function(_, chan, msgid, payload, target_system)
         assert(chan == 0 and reply == nil)
@@ -43,10 +43,7 @@ for _, source in ipairs({42, 255, 256, 70000, 0x7fffffff, 0x80000000, 0xffffffff
         local wire = string.pack('<BBBB', #payload, 2, 0, 0) .. string.pack('<I4', source)
             .. string.pack('<BI3', component, msgid) .. payload
         pending = {
-            header = {msgid = msgid, compid = component, magic = 253, seq = 0, incompat_flags = 2,
-                      compat_flags = 0, checksum = mav.generateCRC(wire .. string.char(crc_extra)),
-                      sysid = uint32_t(source)},
-            payload = payload,
+            frame = string.char(253) .. wire .. string.pack('<I2', mav.generateCRC(wire .. string.char(crc_extra))),
         }
         reply = nil
         -- loadfile is not exposed in the AP sandbox. Load into this script's

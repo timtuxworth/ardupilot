@@ -1,5 +1,6 @@
 -- config_profiles.lua
 -- Continuously watches CFG_* parameters and applies associated parameter sets
+-- Requires modules/MAVLink/mavlink_msgs.lua and mavlink_msg_PARAM_SET.lua in scripts/modules/MAVLink/.
 
 -- all_params must contain default values for any parameter present in
 -- the parameter lists.  When switching between domain selections
@@ -14,6 +15,7 @@
 gcs:send_text(6, string.format("CFG: config_profiles v0.3 starting"))
 
 local SEL_APPLY_DEFAULTS = 0
+local mavlink_msgs = require('MAVLink/mavlink_msgs')
 local SEL_DO_NOTHING = -1
 
 local must_be_set = "must be set"
@@ -311,7 +313,9 @@ set_aux_auth_failed("Validation pending")
 mavlink:init(5, 1)
 
 -- register message id to receive
-local PARAM_SET_ID = 23
+local PARAM_SET_ID = mavlink_msgs.get_msgid("PARAM_SET")
+local msg_map = {}
+msg_map[PARAM_SET_ID] = "PARAM_SET"
 mavlink:register_rx_msgid(PARAM_SET_ID)
 
 -- initialise our knowledge of the GCS's allow-set-parameters state.
@@ -712,17 +716,16 @@ local function handle_param_setting()
 
    while true do
       -- we consume all mavlink messages even when we won't set parameters
-      local header, payload = mavlink:receive_message()
-      if header == nil then
+      local frame = mavlink:receive_message()
+      if frame == nil then
          break
       end
 
       if gcs_allow_set == false then -- we are in change of param setting
-         -- MAVLink 2 drops trailing zero bytes from the payload, put them back
-         local param_value, _, _, param_id, _ = string.unpack("<fBBc16B", payload .. string.rep("\0", 23 - #payload))
-         param_id = string.gsub(param_id, string.char(0), "")
-
-         handle_param_set(param_id, param_value)
+         local parsed_msg = mavlink_msgs.decode_frame(frame, msg_map)
+         if parsed_msg ~= nil then
+            handle_param_set(parsed_msg.param_id, parsed_msg.param_value)
+         end
       end
    end
 end

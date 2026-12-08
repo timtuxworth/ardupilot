@@ -4116,11 +4116,9 @@ function mavlink:init(msg_queue_length, num_rx_msgid) end
 ---@return boolean -- false if id has been registered already
 function mavlink:register_rx_msgid(msg_id) end
 
--- receives a mavlink message marked for receive using mavlink:register_rx_msgid, as a table of header fields and the payload bytes.
--- Decode the result using mavlink_msgs.decode_payload(header, payload, msg_map), this does not depend on the layout of a structure in the firmware and supports 32-bit system IDs.
--- Header keys: msgid, compid, magic, seq, incompat_flags, compat_flags, checksum, sysid (uint32_t_ud), target_sysid (uint32_t_ud, only with the 32-bit target header), and signature (13 bytes, only if signed).
----@return table|nil -- header
----@return string -- payload bytes as received, MAVLink 2 trailing zeros are not restored
+-- receives a mavlink message marked for receive using mavlink:register_rx_msgid, as a MAVLink wire frame as it would be sent over a serial link, including the signature if signed.
+-- Decode the result using mavlink_msgs.decode_frame(frame, msg_map), this does not depend on the layout of a structure in the firmware and supports 32-bit system IDs.
+---@return string|nil -- MAVLink 1 or 2 frame
 ---@return number -- mavlink channel
 ---@return uint32_t_ud -- receive_timestamp
 function mavlink:receive_message() end

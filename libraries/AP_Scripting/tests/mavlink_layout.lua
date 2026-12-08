@@ -1,59 +1,61 @@
 -- Run by test.Rover.ScriptingMAVLink using ArduPilot's embedded Lua.
 assert(string.packsize('j') == 4 and string.packsize('n') == 4)
 local mav = require('MAVLink/mavlink_msgs')
--- Independent wire CRC fixtures for all signing/source-width/target flags.
-local checksums = {0x94ce, 0x3662, 0xb1b5, 0x878e, 0xa192, 0x2ef4, 0x468d, 0x9a1d}
-local msg_map = {[76]='COMMAND_LONG'}
--- The header and payload as returned by mavlink:receive_message()
-local function receive_message(flags, source, target, payload, checksum)
-  local header = {
-    msgid = 76, compid = 11, magic = 253, seq = 0, incompat_flags = flags, compat_flags = 0,
-    checksum = checksum, sysid = uint32_t(source),
-  }
-  if flags & 4 ~= 0 then header.target_sysid = uint32_t(target) end
-  if flags & 1 ~= 0 then header.signature = string.rep('\1', 13) end
-  return header, payload
+local msg_map = {[76]='COMMAND_LONG', [23]='PARAM_SET'}
+-- A MAVLink 2 wire frame as returned by mavlink:receive_message(). The CRC is calculated
+-- independently of the decoder from the wire bytes and crc_extra.
+local function frame_v2(flags, source, target, payload, msgid, crc_extra)
+  local wire = string.pack('<BBBB', #payload, flags, 0, 0)
+  if flags & 2 ~= 0 then
+    wire = wire .. string.pack('<I4', source)
+  else
+    wire = wire .. string.pack('<B', source)
+  end
+  wire = wire .. string.pack('<BI3', 11, msgid)
+  if flags & 4 ~= 0 then wire = wire .. string.pack('<I4', target) end
+  wire = wire .. payload
+  local frame = string.char(253) .. wire .. string.pack('<I2', mav.generateCRC(wire .. string.char(crc_extra)))
+  if flags & 1 ~= 0 then frame = frame .. string.rep('\1', 13) end
+  return frame
+end
+local function flip(frame, i)
+  return frame:sub(1, i - 1) .. string.char(frame:byte(i) ~ 1) .. frame:sub(i + 1)
 end
 for flags=0,7 do
   local source = flags & 2 ~= 0 and 0xabcdef12 or 42
   local target = flags & 4 ~= 0 and 0xfedcba98 or 7
   local payload = string.pack('<fffffffHBBB', 1,2,3,4,5,6,7,300, flags & 4 ~= 0 and 255 or target, 250, 1)
-  local header, body = receive_message(flags, source, target, payload, checksums[flags+1])
-  local msg = assert(mav.decode_payload(header, body, msg_map))
+  local frame = frame_v2(flags, source, target, payload, 76, 152)
+  local msg = assert(mav.decode_frame(frame, msg_map))
   assert(msg.sysid == source and msg.command == 300)
   assert(msg.compid == 11 and msg.confirmation == 1)
   assert(msg.target_sysid == nil or msg.target_sysid == target)
   assert((msg.target_sysid ~= nil) == (flags & 4 ~= 0))
   assert(msg.target_component == 250)
   assert((msg.signature ~= nil) == (flags & 1 ~= 0))
-  -- unknown incompatibility flags, a bad checksum and a bad payload are rejected
-  header.incompat_flags = flags | 128
-  assert(mav.decode_payload(header, body, msg_map) == nil)
-  header.incompat_flags = flags
-  header.checksum = checksums[flags+1] ~ 1
-  assert(mav.decode_payload(header, body, msg_map) == nil)
-  header.checksum = checksums[flags+1]
-  assert(mav.decode_payload(header, body:sub(1, -2) .. '\2', msg_map) == nil)
+  -- unknown incompatibility flags, a bad checksum, a bad payload and bad lengths are rejected
+  assert(mav.decode_frame(frame:sub(1, 2) .. string.char(frame:byte(3) | 128) .. frame:sub(4), msg_map) == nil)
+  local ck = #frame - (flags & 1 ~= 0 and 13 or 0) - 1
+  assert(mav.decode_frame(flip(frame, ck), msg_map) == nil)
+  assert(mav.decode_frame(flip(frame, ck - 2), msg_map) == nil)
+  assert(mav.decode_frame(frame:sub(1, -2), msg_map) == nil)
+  assert(mav.decode_frame(frame .. '\0', msg_map) == nil)
   -- an unknown message is not decoded
-  assert(mav.decode_payload(header, body, {}) == nil)
+  assert(mav.decode_frame(frame, {}) == nil)
 end
 -- MAVLink 2 drops trailing zero bytes from the payload, decode restores them.
 do
   local payload = string.pack('<fffffffHBBB', 1,2,3,4,5,6,7,300,7,250,0)
-  local trimmed = payload:sub(1, -2)
-  local wire = string.pack('<BBBB', #trimmed, 0, 0, 0) .. string.pack('<BBI3', 42, 11, 76) .. trimmed
-  local header = receive_message(0, 42, 7, trimmed, mav.generateCRC(wire .. string.char(152)))
-  local msg = assert(mav.decode_payload(header, trimmed, msg_map))
-  assert(msg.confirmation == 0 and msg.target_component == 250 and msg.payload_length == #trimmed)
+  local msg = assert(mav.decode_frame(frame_v2(0, 42, 7, payload:sub(1, -2), 76, 152), msg_map))
+  assert(msg.confirmation == 0 and msg.target_component == 250 and msg.payload_length == #payload - 1)
 end
 -- MAVLink 1 messages have a different wire header
 do
   local payload = string.pack('<fffffffHBBB', 1,2,3,4,5,6,7,300,7,250,1)
   local wire = string.pack('<BBBBB', #payload, 0, 42, 11, 76) .. payload
-  local header = {msgid = 76, compid = 11, magic = 254, seq = 0, incompat_flags = 0, compat_flags = 0,
-                  checksum = mav.generateCRC(wire .. string.char(152)), sysid = uint32_t(42)}
-  local msg = assert(mav.decode_payload(header, payload, msg_map))
-  assert(msg.protocol_version == 1 and msg.command == 300)
+  local frame = string.char(254) .. wire .. string.pack('<I2', mav.generateCRC(wire .. string.char(152)))
+  local msg = assert(mav.decode_frame(frame, msg_map))
+  assert(msg.protocol_version == 1 and msg.command == 300 and msg.sysid == 42)
 end
 -- Legacy C storage is 291 bytes, regardless of MAVLink wire version.
 local legacy_payload = string.pack('<fffffffHBBB', 1,2,3,4,5,6,7,300,7,250,1)
@@ -65,12 +67,11 @@ for _, magic in ipairs({253, 254}) do
   assert(decoded.sysid == 42 and decoded.compid == 11 and decoded.msgid == 76)
   assert(offset == 13 and decoded.target_sysid == nil)
 end
--- PARAM_SET as received by param-lockdown and config_profiles. Only the first
--- 22 bytes are needed so a payload without the trailing type byte still unpacks
+-- PARAM_SET as received by param-lockdown and config_profiles, without the trailing type byte
 do
-  local payload = string.pack('<fBBc16B', 123.5, 1, 1, 'CRUISE_SPEED', 9)
-  local value, _, _, name = string.unpack('<fBBc16', payload)
-  assert(value == 123.5 and name:gsub('%z','') == 'CRUISE_SPEED')
+  local payload = string.pack('<fBBc16B', 123.5, 1, 1, 'CRUISE_SPEED', 0):sub(1, -2)
+  local msg = assert(mav.decode_frame(frame_v2(0, 42, 1, payload, 23, 168), msg_map))
+  assert(msg.param_value == 123.5 and msg.param_id == 'CRUISE_SPEED' and msg.param_type == 0)
 end
 -- Extension fields a script does not set, e.g. ones added after it was
 -- written, are encoded as zero, or as an empty string for char arrays.

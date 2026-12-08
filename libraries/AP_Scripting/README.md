@@ -53,9 +53,9 @@ See the [code examples folder](https://github.com/ArduPilot/ardupilot/tree/maste
 
 ## MAVLink messages and 32-bit system IDs
 
-Scripts receive MAVLink messages using `mavlink:receive_message()`, which returns a table of the
-message's header fields and the payload bytes. These are decoded with
-`mavlink_msgs.decode_payload(header, payload, msg_map)` from the `MAVLink` module. This supports
+Scripts receive MAVLink messages using `mavlink:receive_message()`, which returns the message as a
+MAVLink wire frame, as it would be sent over a serial link, including any signature. The frame is decoded with
+`mavlink_msgs.decode_frame(frame, msg_map)` from the `MAVLink` module, which checks the CRC. This supports
 32-bit system IDs and does not depend on the layout of any structure in the firmware.
 
 `mavlink:receive_chan()` is deprecated, it will be removed in a future release. It returns the bytes

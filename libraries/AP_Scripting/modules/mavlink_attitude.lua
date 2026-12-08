@@ -106,9 +106,9 @@ function MAVLinkAttitude.mavlink_attitude_receiver()
        get an ATTITUDE incoming message from the target vehicle, handling jitter correction
     --]]
     function self.get_attitude(target_sysid)
-       local header, payload, _, timestamp_ms = mavlink:receive_message()
-       if header then
-          local parsed_msg = mavlink_msgs.decode_payload(header, payload, msg_map)
+       local frame, _, timestamp_ms = mavlink:receive_message()
+       if frame then
+          local parsed_msg = mavlink_msgs.decode_frame(frame, msg_map)
 
           if parsed_msg ~= nil then
                local sysid = parsed_msg.sysid
