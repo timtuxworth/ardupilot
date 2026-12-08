@@ -12,27 +12,11 @@ function mavlink_msgs.get_msgid(msgname)
   return message_map.id
 end
 
----True when this firmware passes messages with the MAVLink2.1 32 bit
----sysid mavlink_message_t layout. Older firmware uses a 1 byte sysid and
----has no trailing extended target fields, giving a 291 byte structure
----instead of 298 when MAVLINK_MAX_PAYLOAD_LEN has its default value of
----255, so the same script can work on both. Firmware using a reduced
----MAVLINK_MAX_PAYLOAD_LEN must pass the layout explicitly to decode().
----@param message any -- encoded message
----@return boolean
-function mavlink_msgs.sysid32_layout(message, wide_sysid)
-  if wide_sysid ~= nil then return wide_sysid end
-  if #message < 298 and #message ~= 291 then
-    error("Reduced MAVLink structures require an explicit wide_sysid layout")
-  end
-  return #message >= 298
-end
-
 ---Return a object containing everything that is not the payload
 ---@param message any -- encoded message
 ---@return table
 ---@return integer -- offset of the payload in the message
-function mavlink_msgs.decode_header(message, wide_sysid)
+function mavlink_msgs.decode_header(message)
   -- build up a map of the result
   local result = {}
 
@@ -57,29 +41,9 @@ function mavlink_msgs.decode_header(message, wide_sysid)
     return nil
   end
 
-  if not mavlink_msgs.sysid32_layout(message, wide_sysid) then
-    -- older firmware with a 1 byte sysid in the structure
-    result.seq, result.sysid, result.compid = string.unpack("<BBB", message, 7)
-    result.msgid = string.unpack("<I3", message, 10)
-    return result, 13
-  end
-
-  -- fetch seq/sysid/compid, sysid is 32 bits to support MAVLink2.1
-  result.seq = string.unpack("<B", message, 7)
-  result.sysid = string.unpack("<I4", message, 8)
-  result.compid = string.unpack("<B", message, 12)
-
-  -- fetch the message id
-  result.msgid = string.unpack("<I3", message, 13)
-
-  -- extended target from the MAVLink2.1 TARGET32 header. These
-  -- are the final four bytes of the packed C structure, independent of
-  -- MAVLINK_MAX_PAYLOAD_LEN
-  if (result.incompat_flags & 0x04) ~= 0 then
-    result.target_sysid = string.unpack("<I4", message, #message - 3)
-  end
-
-  return result, 16
+  result.seq, result.sysid, result.compid = string.unpack("<BBB", message, 7)
+  result.msgid = string.unpack("<I3", message, 10)
+  return result, 13
 end
 
 -- generate the x25crc for a given buffer
@@ -97,13 +61,33 @@ function mavlink_msgs.generateCRC(buffer)
   return crc
 end
 
--- Note that this does not parse the serial data, it parses the MAVLink 2 C structure `mavlink_message_t`
--- This structure is passed in by the ArduPilot bindings as a string
+-- map the fields of a payload out into result, the payload starting at offset in message
+local function unpack_fields(message_map, message, offset, result)
+  for _,v in ipairs(message_map.fields) do
+    if v[3] then
+      result[v[1]] = {}
+      for j=1,v[3] do
+        result[v[1]][j], offset = string.unpack(v[2], message, offset)
+      end
+    else
+      result[v[1]], offset = string.unpack(v[2], message, offset)
+      if string.sub(v[2],2,2) == 'c' then
+        -- Got string, unpack includes 0 values to the set length
+        -- this is annoying, so remove them
+        result[v[1]] = string.gsub(result[v[1]], string.char(0), "")
+      end
+    end
+  end
+end
+
+---DEPRECATED, use decode_payload with mavlink:receive_message
+---Note that this does not parse the serial data, it parses the 8 bit system ID C structure
+---`mavlink_message_t` passed in by mavlink:receive_chan as a string
 ---@param message any -- encoded message
 ---@param msg_map table -- table containing message objects with keys of the message ID
 ---@return table|nil -- a table representing the contents of the message, or nill if decode failed
-function mavlink_msgs.decode(message, msg_map, wide_sysid)
-  local result, payload_ofs = mavlink_msgs.decode_header(message, wide_sysid)
+function mavlink_msgs.decode(message, msg_map)
+  local result, payload_ofs = mavlink_msgs.decode_header(message)
   if not result then return nil end
   local message_map = require("MAVLink/mavlink_msg_" .. msg_map[result.msgid])
   if not message_map then
@@ -117,25 +101,8 @@ function mavlink_msgs.decode(message, msg_map, wide_sysid)
     -- crc of payload and header values
     local crc_buffer
     if result.protocol_version == 2 then
-      if payload_ofs == 13 then
-        -- older firmware: structure matches the wire header directly
-        crc_buffer = string.sub(message, 4, 12 + result.payload_length)
-      else
-        -- reconstruct the wire header; the structure holds a 4 byte sysid
-        -- but the wire form is 1 byte unless MAVLINK_IFLAG_SYSID32 is set
-        crc_buffer = string.sub(message, 4, 7)
-        if (result.incompat_flags & 0x02) ~= 0 then
-          crc_buffer = crc_buffer .. string.sub(message, 8, 11)
-        else
-          crc_buffer = crc_buffer .. string.sub(message, 8, 8)
-        end
-        crc_buffer = crc_buffer .. string.sub(message, 12, 15)
-        if (result.incompat_flags & 0x04) ~= 0 then
-          -- TARGET32 always carries a uint32 target system.
-          crc_buffer = crc_buffer .. string.sub(message, #message - 3)
-        end
-        crc_buffer = crc_buffer .. string.sub(message, payload_ofs, payload_ofs - 1 + result.payload_length)
-      end
+      -- the structure matches the wire header directly
+      crc_buffer = string.sub(message, 4, 12 + result.payload_length)
 
     else
       -- V1 does not include all fields on the wire
@@ -158,23 +125,81 @@ function mavlink_msgs.decode(message, msg_map, wide_sysid)
     end
   end
 
-  -- map all the fields out
-  local offset = payload_ofs
-  for _,v in ipairs(message_map.fields) do
-    if v[3] then
-      result[v[1]] = {}
-      for j=1,v[3] do
-        result[v[1]][j], offset = string.unpack(v[2], message, offset)
+  unpack_fields(message_map, message, payload_ofs, result)
+
+  return result
+end
+
+---Decode a message returned by mavlink:receive_message(). The header table and
+---the payload bytes are the MAVLink wire format, so this does not depend on the
+---layout of any structure in the firmware, and supports the full 32 bit system IDs.
+---@param header table -- header returned by mavlink:receive_message()
+---@param payload string -- payload returned by mavlink:receive_message()
+---@param msg_map table -- table containing message names with keys of the message ID
+---@return table|nil -- a table representing the contents of the message, or nil if decode failed
+function mavlink_msgs.decode_payload(header, payload, msg_map)
+  local name = msg_map[header.msgid]
+  if not name then return nil end
+  local message_map = require("MAVLink/mavlink_msg_" .. name)
+  if not message_map then
+    -- we don't know how to decode this message, bail on it
+    return nil
+  end
+
+  local result = {}
+  result.checksum = header.checksum
+  result.incompat_flags = header.incompat_flags
+  result.compat_flags = header.compat_flags
+  result.seq = header.seq
+  result.compid = header.compid
+  result.msgid = header.msgid
+  -- Lua integers are signed 32 bit, system IDs of 2^31 and above are returned as negative
+  -- integers with the same bits. header.sysid is a uint32_t userdata with the exact value.
+  result.sysid = header.sysid:toint()
+  if header.target_sysid then
+    result.target_sysid = header.target_sysid:toint()
+  end
+  result.signature = header.signature
+  result.payload_length = #payload
+  if header.magic == 0xFE then
+    result.protocol_version = 1
+  elseif header.magic == 0xFD then
+    result.protocol_version = 2
+    if (header.incompat_flags & 0xF8) ~= 0 then
+      return nil
+    end
+  else
+    error("Invalid magic byte")
+  end
+
+  -- The firmware cannot check the CRC of messages it was not built with, so check it here
+  if message_map.crc_extra then
+    local crc_buffer
+    if result.protocol_version == 2 then
+      -- the wire header, the system ID is 1 byte unless MAVLINK_IFLAG_SYSID32 is set
+      crc_buffer = string.pack("<BBBB", #payload, header.incompat_flags, header.compat_flags, header.seq)
+      if (header.incompat_flags & 0x02) ~= 0 then
+        crc_buffer = crc_buffer .. string.pack("<I4", header.sysid:toint())
+      else
+        crc_buffer = crc_buffer .. string.pack("<B", header.sysid:toint())
+      end
+      crc_buffer = crc_buffer .. string.pack("<BI3", header.compid, header.msgid)
+      if (header.incompat_flags & 0x04) ~= 0 then
+        crc_buffer = crc_buffer .. string.pack("<I4", header.target_sysid:toint())
       end
     else
-      result[v[1]], offset = string.unpack(v[2], message, offset)
-      if string.sub(v[2],2,2) == 'c' then
-        -- Got string, unpack includes 0 values to the set length
-        -- this is annoying, so remove them
-        result[v[1]] = string.gsub(result[v[1]], string.char(0), "")
-      end
+      -- V1 does not include all fields on the wire
+      crc_buffer = string.pack("<BBBBB", #payload, header.seq, header.sysid:toint(), header.compid, header.msgid)
+    end
+    crc_buffer = crc_buffer .. payload
+    if mavlink_msgs.generateCRC(crc_buffer .. string.char(message_map.crc_extra)) ~= header.checksum then
+      -- crc failed
+      return nil
     end
   end
+
+  -- MAVLink 2 drops trailing zero bytes from the payload, put them back
+  unpack_fields(message_map, payload .. string.rep("\0", 255 - #payload), 1, result)
 
   return result
 end
