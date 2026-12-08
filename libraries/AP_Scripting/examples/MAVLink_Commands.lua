@@ -34,9 +34,9 @@ function handle_command_long(cmd)
 end
 
 function update()
-    local msg, chan = mavlink:receive_chan(true)
-    if (msg ~= nil) then
-        local parsed_msg = mavlink_msgs.decode(msg, msg_map)
+    local header, rx_payload, chan = mavlink:receive_message()
+    if (header ~= nil) then
+        local parsed_msg = mavlink_msgs.decode_payload(header, rx_payload, msg_map)
         if (parsed_msg ~= nil) then
 
             local result

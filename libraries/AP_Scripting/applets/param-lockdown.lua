@@ -12,11 +12,9 @@
 
 -- How To Use
 -- 1. copy this script to the autopilot's "scripts" directory
--- 2. copy modules/MAVLink/mavlink_msgs.lua to scripts/modules/MAVLink/
--- 3. set SCR_ENABLE to 1
+-- 2. set SCR_ENABLE to 1
 
 -- global definitions
-local mavlink_msgs = require('MAVLink/mavlink_msgs')
 local MAV_SEVERITY = {EMERGENCY=0, ALERT=1, CRITICAL=2, ERROR=3, WARNING=4, NOTICE=5, INFO=6, DEBUG=7}
 local UPDATE_INTERVAL_MS = 10           -- update at about 100hz
 
@@ -192,8 +190,8 @@ local function update()
         end
         -- drain all mavlink messages to avoid processing them when enabled
         while true do
-          local msg, _ = mavlink:receive_chan(true)
-          if msg == nil then
+          local header = mavlink:receive_message()
+          if header == nil then
             break
           end
         end
@@ -208,16 +206,13 @@ local function update()
 
     -- consume all available mavlink messages
     while true do
-        local msg, chan, _ = mavlink:receive_chan(true)
-        if msg == nil then
+        local header, payload, chan, _ = mavlink:receive_message()
+        if header == nil then
             break
         end
 
-        local header, payload_ofs = mavlink_msgs.decode_header(msg)
-        if header == nil then
-            goto continue
-        end
-        local param_value, _, _, param_id, _ = string.unpack("<fBBc16B", string.sub(msg, payload_ofs, payload_ofs + 23))
+        -- MAVLink 2 drops trailing zero bytes from the payload, put them back
+        local param_value, _, _, param_id, _ = string.unpack("<fBBc16B", payload .. string.rep("\0", 23 - #payload))
         param_id = string.gsub(param_id, string.char(0), "")
 
         param_error = handle_param_set(param_id, param_value)
@@ -225,7 +220,6 @@ local function update()
            sysid, compid = header.sysid, header.compid
            send_param_error_response(chan, sysid, compid, param_id, param_error)
         end
-        ::continue::
     end
 end
 
