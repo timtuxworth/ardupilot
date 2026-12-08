@@ -53,14 +53,18 @@ See the [code examples folder](https://github.com/ArduPilot/ardupilot/tree/maste
 
 ## MAVLink messages and 32-bit system IDs
 
-By default scripts only receive MAVLink messages from systems with 8-bit system IDs (0 to 255).
-Messages sent from a system ID above 255, or sent using the extended 32-bit source or target
-headers, are not returned by `mavlink:receive_chan()`. This keeps the message layout given to
-scripts unchanged, so existing scripts and installed copies of `mavlink_msgs.lua` continue to work.
+Scripts receive MAVLink messages using `mavlink:receive_message()`, which returns a table of the
+message's header fields and the payload bytes. These are decoded with
+`mavlink_msgs.decode_payload(header, payload, msg_map)` from the `MAVLink` module. This supports
+32-bit system IDs and does not depend on the layout of any structure in the firmware.
 
-To receive messages from all system IDs call `mavlink:receive_chan(true)`. Messages are then
-returned in a larger layout with a 32-bit system ID, which needs the `MAVLink` module from
-ArduPilot 4.8 or later to decode.
+`mavlink:receive_chan()` is deprecated, it will be removed in a future release. It returns the bytes
+of a C structure with an 8-bit system ID, decoded by `mavlink_msgs.decode`. Messages from system IDs
+above 255, or using the extended 32-bit source or target headers, can not be represented and are
+not returned. Existing scripts and installed copies of `mavlink_msgs.lua` continue to work with it.
+
+To use `mavlink:receive_message()` replace `APM/scripts/modules/MAVLink` on the SD card with the
+firmware's matching `libraries/AP_Scripting/modules/MAVLink` directory.
 
 ## Working with bindings
 

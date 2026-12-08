@@ -102,14 +102,17 @@ int lua_mavlink_init(lua_State *L) {
     return 0;
 }
 
+// receive_chan is deprecated, it passes the 8 bit system ID layout of mavlink_message_t to scripts
 int lua_mavlink_receive_chan(lua_State *L) {
     fix_dot_access_never_add_another_call(L, "mavlink");
 
-    // optional boolean argument to receive the full structure with 32 bit sysid support
-    if (lua_gettop(L) != 2) {
-        binding_argcheck(L, 1);
+    binding_argcheck(L, 1);
+
+    static bool warned_deprecated;
+    if (!warned_deprecated) {
+        warned_deprecated = true;
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Scripting: receive_chan deprecated");
     }
-    const bool sysid32 = lua_toboolean(L, 2);
 
     struct AP_Scripting::mavlink_msg msg;
     ObjectBuffer<struct AP_Scripting::mavlink_msg> *rx_buffer = AP::scripting()->mavlink_data.rx_buffer;
@@ -119,32 +122,32 @@ int lua_mavlink_receive_chan(lua_State *L) {
     }
 
     while (rx_buffer->pop(msg)) {
-        if (sysid32) {
-            lua_pushlstring(L, (char *)&msg.msg, sizeof(msg.msg));
-
-        } else {
-            // Messages using the extended sysid or target header cannot be
-            // represented in the original structure, discard and try the next
-            if ((msg.msg.sysid > UINT8_MAX) || ((msg.msg.incompat_flags & (MAVLINK_IFLAG_SYSID32 | MAVLINK_IFLAG_TARGET32)) != 0)) {
-                continue;
+        // Messages using the extended sysid or target header cannot be
+        // represented in the original structure, discard and try the next
+        if ((msg.msg.sysid > UINT8_MAX) || ((msg.msg.incompat_flags & (MAVLINK_IFLAG_SYSID32 | MAVLINK_IFLAG_TARGET32)) != 0)) {
+            static bool warned_dropped;
+            if (!warned_dropped) {
+                warned_dropped = true;
+                GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Scripting: 32-bit ID msg dropped");
             }
-
-            AP_Scripting::mavlink_message_t_original original;
-            original.checksum = msg.msg.checksum;
-            original.magic = msg.msg.magic;
-            original.len = msg.msg.len;
-            original.incompat_flags = msg.msg.incompat_flags;
-            original.compat_flags = msg.msg.compat_flags;
-            original.seq = msg.msg.seq;
-            original.sysid = msg.msg.sysid;
-            original.compid = msg.msg.compid;
-            original.msgid = msg.msg.msgid;
-            static_assert(sizeof(original.payload64) == sizeof(msg.msg.payload64), "payload size must match");
-            memcpy(original.payload64, msg.msg.payload64, sizeof(original.payload64));
-            memcpy(original.ck, msg.msg.ck, sizeof(original.ck));
-            memcpy(original.signature, msg.msg.signature, sizeof(original.signature));
-            lua_pushlstring(L, (char *)&original, sizeof(original));
+            continue;
         }
+
+        AP_Scripting::mavlink_message_t_original original;
+        original.checksum = msg.msg.checksum;
+        original.magic = msg.msg.magic;
+        original.len = msg.msg.len;
+        original.incompat_flags = msg.msg.incompat_flags;
+        original.compat_flags = msg.msg.compat_flags;
+        original.seq = msg.msg.seq;
+        original.sysid = msg.msg.sysid;
+        original.compid = msg.msg.compid;
+        original.msgid = msg.msg.msgid;
+        static_assert(sizeof(original.payload64) == sizeof(msg.msg.payload64), "payload size must match");
+        memcpy(original.payload64, msg.msg.payload64, sizeof(original.payload64));
+        memcpy(original.ck, msg.msg.ck, sizeof(original.ck));
+        memcpy(original.signature, msg.msg.signature, sizeof(original.signature));
+        lua_pushlstring(L, (char *)&original, sizeof(original));
         lua_pushinteger(L, msg.chan);
         *new_uint32_t(L) = msg.timestamp_ms;
         return 3;
@@ -152,6 +155,58 @@ int lua_mavlink_receive_chan(lua_State *L) {
 
     // no MAVLink to handle, just return no results
     return 0;
+}
+
+// receive_message returns the parsed header fields and the payload, not the layout of a C structure
+int lua_mavlink_receive_message(lua_State *L) {
+    fix_dot_access_never_add_another_call(L, "mavlink");
+
+    binding_argcheck(L, 1);
+
+    struct AP_Scripting::mavlink_msg entry;
+    ObjectBuffer<struct AP_Scripting::mavlink_msg> *rx_buffer = AP::scripting()->mavlink_data.rx_buffer;
+
+    if (rx_buffer == nullptr) {
+        return luaL_error(L, "RX not initialized");
+    }
+
+    if (!rx_buffer->pop(entry)) {
+        // no MAVLink to handle, just return no results
+        return 0;
+    }
+
+    const mavlink_message_t &msg = entry.msg;
+    lua_createtable(L, 0, 10);
+
+    const auto set_integer = [L](const char *key, lua_Integer value) {
+        lua_pushinteger(L, value);
+        lua_setfield(L, -2, key);
+    };
+    set_integer("msgid", msg.msgid);
+    set_integer("compid", msg.compid);
+    set_integer("magic", msg.magic);
+    set_integer("seq", msg.seq);
+    set_integer("incompat_flags", msg.incompat_flags);
+    set_integer("compat_flags", msg.compat_flags);
+    set_integer("checksum", msg.checksum);
+
+    // system IDs are 32 bit, which does not fit in a Lua integer
+    *new_uint32_t(L) = msg.sysid;
+    lua_setfield(L, -2, "sysid");
+    if ((msg.incompat_flags & MAVLINK_IFLAG_TARGET32) != 0) {
+        *new_uint32_t(L) = msg.target_sysid;
+        lua_setfield(L, -2, "target_sysid");
+    }
+    if ((msg.incompat_flags & MAVLINK_IFLAG_SIGNED) != 0) {
+        lua_pushlstring(L, (const char *)msg.signature, sizeof(msg.signature));
+        lua_setfield(L, -2, "signature");
+    }
+
+    // payload as received, MAVLink 2 trailing zeros are not restored
+    lua_pushlstring(L, _MAV_PAYLOAD(&msg), msg.len);
+    lua_pushinteger(L, entry.chan);
+    *new_uint32_t(L) = entry.timestamp_ms;
+    return 4;
 }
 
 int lua_mavlink_register_rx_msgid(lua_State *L) {
