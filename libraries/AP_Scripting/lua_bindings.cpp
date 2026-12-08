@@ -157,7 +157,7 @@ int lua_mavlink_receive_chan(lua_State *L) {
     return 0;
 }
 
-// receive_message returns the parsed header fields and the payload, not the layout of a C structure
+// receive_message returns the message as a MAVLink wire frame, not the layout of a C structure
 int lua_mavlink_receive_message(lua_State *L) {
     fix_dot_access_never_add_another_call(L, "mavlink");
 
@@ -175,38 +175,29 @@ int lua_mavlink_receive_message(lua_State *L) {
         return 0;
     }
 
+    // serialize as _mavlink_resend_uart does: the payload length, checksum and
+    // signature are those received, so the CRC and signature remain valid
     const mavlink_message_t &msg = entry.msg;
-    lua_createtable(L, 0, 10);
-
-    const auto set_integer = [L](const char *key, lua_Integer value) {
-        lua_pushinteger(L, value);
-        lua_setfield(L, -2, key);
-    };
-    set_integer("msgid", msg.msgid);
-    set_integer("compid", msg.compid);
-    set_integer("magic", msg.magic);
-    set_integer("seq", msg.seq);
-    set_integer("incompat_flags", msg.incompat_flags);
-    set_integer("compat_flags", msg.compat_flags);
-    set_integer("checksum", msg.checksum);
-
-    // system IDs are 32 bit, which does not fit in a Lua integer
-    *new_uint32_t(L) = msg.sysid;
-    lua_setfield(L, -2, "sysid");
-    if ((msg.incompat_flags & MAVLINK_IFLAG_TARGET32) != 0) {
-        *new_uint32_t(L) = msg.target_sysid;
-        lua_setfield(L, -2, "target_sysid");
+    uint8_t frame[MAVLINK_MAX_PACKET_LEN];
+    const uint8_t header_len = mavlink_header_to_send_buffer(frame, &msg);
+    if (header_len == 0) {
+        // 32 bit IDs cannot be represented in a MAVLink 1 frame
+        return 0;
     }
-    if ((msg.incompat_flags & MAVLINK_IFLAG_SIGNED) != 0) {
-        lua_pushlstring(L, (const char *)msg.signature, sizeof(msg.signature));
-        lua_setfield(L, -2, "signature");
+    uint16_t len = header_len;
+    memcpy(&frame[len], _MAV_PAYLOAD(&msg), msg.len);
+    len += msg.len;
+    frame[len++] = msg.checksum & 0xFF;
+    frame[len++] = msg.checksum >> 8;
+    if (msg.magic != MAVLINK_STX_MAVLINK1 && (msg.incompat_flags & MAVLINK_IFLAG_SIGNED) != 0) {
+        memcpy(&frame[len], msg.signature, MAVLINK_SIGNATURE_BLOCK_LEN);
+        len += MAVLINK_SIGNATURE_BLOCK_LEN;
     }
 
-    // payload as received, MAVLink 2 trailing zeros are not restored
-    lua_pushlstring(L, _MAV_PAYLOAD(&msg), msg.len);
+    lua_pushlstring(L, (const char *)frame, len);
     lua_pushinteger(L, entry.chan);
     *new_uint32_t(L) = entry.timestamp_ms;
-    return 4;
+    return 3;
 }
 
 int lua_mavlink_register_rx_msgid(lua_State *L) {

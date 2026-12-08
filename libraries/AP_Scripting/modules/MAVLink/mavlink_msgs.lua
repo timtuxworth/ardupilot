@@ -183,15 +183,54 @@ function mavlink_msgs.decode(message, msg_map, wide_sysid)
 end
 
 
----Decode a message with the header fields and payload bytes of its wire format, as
----returned by ArduPilot's mavlink:receive_message(). This does not depend on the layout
----of a C structure, and supports 32 bit system IDs and signed messages.
----@param header table -- msgid, compid, magic, seq, incompat_flags, compat_flags, checksum, sysid (an object with toint()), target_sysid (only with the 32 bit target header) and signature (only if signed)
----@param payload string -- payload bytes as received, trailing zero bytes may have been dropped by MAVLink 2
+---Decode a message from its MAVLink wire frame, as returned by ArduPilot's mavlink:receive_message().
+---This is the byte stream format of MAVLink 1 and 2, including the MAVLink 2.1 32 bit system ID and
+---target system headers and the signature block, it does not depend on the layout of a C structure.
+---The CRC is checked over the frame as received. A signature is passed through, not verified.
+---@param frame string -- one complete MAVLink frame
 ---@param msg_map table -- table containing message names with keys of the message ID
----@return table|nil -- a table representing the contents of the message, or nil if decode failed
-function mavlink_msgs.decode_payload(header, payload, msg_map)
-  local name = msg_map[header.msgid]
+---@return table|nil -- a table representing the contents of the message, or nil if the frame is invalid or the message unknown
+function mavlink_msgs.decode_frame(frame, msg_map)
+  local magic = string.byte(frame, 1)
+  local result = {}
+  local header_len
+  local sig_len = 0
+  if magic == 0xFE then
+    if #frame < 8 then return nil end
+    result.protocol_version = 1
+    header_len = 6
+    result.payload_length, result.seq, result.sysid, result.compid, result.msgid = string.unpack("<BBBBB", frame, 2)
+  elseif magic == 0xFD then
+    if #frame < 12 then return nil end
+    result.protocol_version = 2
+    result.payload_length, result.incompat_flags, result.compat_flags, result.seq = string.unpack("<BBBB", frame, 2)
+    local flags = result.incompat_flags
+    if (flags & 0xF8) ~= 0 then return nil end
+    -- the system ID is 1 byte unless MAVLINK_IFLAG_SYSID32 is set, with MAVLINK_IFLAG_TARGET32 a 4 byte target follows
+    header_len = 10
+    if (flags & 0x02) ~= 0 then header_len = header_len + 3 end
+    if (flags & 0x04) ~= 0 then header_len = header_len + 4 end
+    if (flags & 0x01) ~= 0 then sig_len = 13 end
+    if #frame ~= header_len + result.payload_length + 2 + sig_len then return nil end
+    local pos = 6
+    if (flags & 0x02) ~= 0 then
+      result.sysid, pos = string.unpack("<I4", frame, pos)
+    else
+      result.sysid, pos = string.unpack("<B", frame, pos)
+    end
+    result.compid, result.msgid, pos = string.unpack("<BI3", frame, pos)
+    if (flags & 0x04) ~= 0 then
+      result.target_sysid = string.unpack("<I4", frame, pos)
+    end
+    if sig_len ~= 0 then
+      result.signature = string.sub(frame, -sig_len)
+    end
+  else
+    return nil
+  end
+  if #frame ~= header_len + result.payload_length + 2 + sig_len then return nil end
+
+  local name = msg_map[result.msgid]
   if not name then return nil end
   local message_map = require("MAVLink/mavlink_msg_" .. name)
   if not message_map then
@@ -199,59 +238,21 @@ function mavlink_msgs.decode_payload(header, payload, msg_map)
     return nil
   end
 
-  local result = {}
-  result.checksum = header.checksum
-  result.incompat_flags = header.incompat_flags
-  result.compat_flags = header.compat_flags
-  result.seq = header.seq
-  result.compid = header.compid
-  result.msgid = header.msgid
-  -- Lua integers may be 32 bit signed: system IDs of 2^31 and above are returned as negative
-  -- integers with the same bits. header.sysid has the exact value.
-  result.sysid = header.sysid:toint()
-  if header.target_sysid then
-    result.target_sysid = header.target_sysid:toint()
-  end
-  result.signature = header.signature
-  result.payload_length = #payload
-  if header.magic == 0xFE then
-    result.protocol_version = 1
-  elseif header.magic == 0xFD then
-    result.protocol_version = 2
-    if (header.incompat_flags & 0xF8) ~= 0 then
-      return nil
-    end
-  else
-    error("Invalid magic byte")
-  end
+  local payload_end = header_len + result.payload_length
+  result.checksum = string.unpack("<I2", frame, payload_end + 1)
 
   -- If we have a crc extra for this message then check it
   if message_map.crc_extra then
-    local crc_buffer
-    if result.protocol_version == 2 then
-      -- the wire header, the system ID is 1 byte unless MAVLINK_IFLAG_SYSID32 is set
-      crc_buffer = string.pack("<BBBB", #payload, header.incompat_flags, header.compat_flags, header.seq)
-      if (header.incompat_flags & 0x02) ~= 0 then
-        crc_buffer = crc_buffer .. string.pack("<I4", result.sysid)
-      else
-        crc_buffer = crc_buffer .. string.pack("<B", result.sysid)
-      end
-      crc_buffer = crc_buffer .. string.pack("<BI3", header.compid, header.msgid)
-      if (header.incompat_flags & 0x04) ~= 0 then
-        crc_buffer = crc_buffer .. string.pack("<I4", result.target_sysid)
-      end
-    else
-      -- V1 does not include all fields on the wire
-      crc_buffer = string.pack("<BBBBB", #payload, header.seq, result.sysid, header.compid, header.msgid)
-    end
-    crc_buffer = crc_buffer .. payload
-    if mavlink_msgs.generateCRC(crc_buffer .. string.char(message_map.crc_extra)) ~= header.checksum then
+    -- the CRC covers everything after the magic byte up to the checksum, and the crc extra
+    local crc_buffer = string.sub(frame, 2, payload_end) .. string.char(message_map.crc_extra)
+    if mavlink_msgs.generateCRC(crc_buffer) ~= result.checksum then
       -- crc failed
       return nil
     end
   end
 
   -- MAVLink 2 drops trailing zero bytes from the payload, put them back
+  local payload = string.sub(frame, header_len + 1, payload_end)
   unpack_fields(message_map, payload .. string.rep("\0", 255 - #payload), 1, result)
 
   return result

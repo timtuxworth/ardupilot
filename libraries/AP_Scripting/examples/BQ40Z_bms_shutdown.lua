@@ -58,11 +58,11 @@ end
 
 -- Main loop
 local function update()
-    local header, rx_payload, chan = mavlink:receive_message()
+    local frame, chan = mavlink:receive_message()
     local parsed_msg = nil
 
-    if (header ~= nil) then
-        parsed_msg = mavlink_msgs.decode_payload(header, rx_payload, msg_map)
+    if (frame ~= nil) then
+        parsed_msg = mavlink_msgs.decode_frame(frame, msg_map)
     end
 
     if parsed_msg ~= nil and (parsed_msg.msgid == COMMAND_LONG_ID) and (parsed_msg.command == MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN) then

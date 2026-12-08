@@ -12,9 +12,11 @@
 
 -- How To Use
 -- 1. copy this script to the autopilot's "scripts" directory
--- 2. set SCR_ENABLE to 1
+-- 2. copy modules/MAVLink/mavlink_msgs.lua and mavlink_msg_PARAM_SET.lua to scripts/modules/MAVLink/
+-- 3. set SCR_ENABLE to 1
 
 -- global definitions
+local mavlink_msgs = require('MAVLink/mavlink_msgs')
 local MAV_SEVERITY = {EMERGENCY=0, ALERT=1, CRITICAL=2, ERROR=3, WARNING=4, NOTICE=5, INFO=6, DEBUG=7}
 local UPDATE_INTERVAL_MS = 10           -- update at about 100hz
 
@@ -47,7 +49,9 @@ local PARAM_LOCK_ENAB = bind_add_param("ENAB", 1, 1)
 mavlink:init(5, 1)
 
 -- register message id to receive
-local PARAM_SET_ID = 23
+local PARAM_SET_ID = mavlink_msgs.get_msgid("PARAM_SET")
+local msg_map = {}
+msg_map[PARAM_SET_ID] = "PARAM_SET"
 mavlink:register_rx_msgid(PARAM_SET_ID)
 
 -- support for sending mavlink messages:
@@ -190,8 +194,8 @@ local function update()
         end
         -- drain all mavlink messages to avoid processing them when enabled
         while true do
-          local header = mavlink:receive_message()
-          if header == nil then
+          local frame = mavlink:receive_message()
+          if frame == nil then
             break
           end
         end
@@ -206,19 +210,18 @@ local function update()
 
     -- consume all available mavlink messages
     while true do
-        local header, payload, chan, _ = mavlink:receive_message()
-        if header == nil then
+        local frame, chan = mavlink:receive_message()
+        if frame == nil then
             break
         end
 
-        -- MAVLink 2 drops trailing zero bytes from the payload, put them back
-        local param_value, _, _, param_id, _ = string.unpack("<fBBc16B", payload .. string.rep("\0", 23 - #payload))
-        param_id = string.gsub(param_id, string.char(0), "")
-
-        param_error = handle_param_set(param_id, param_value)
-        if param_error ~= 0 then
-           sysid, compid = header.sysid, header.compid
-           send_param_error_response(chan, sysid, compid, param_id, param_error)
+        local parsed_msg = mavlink_msgs.decode_frame(frame, msg_map)
+        if parsed_msg ~= nil then
+            param_error = handle_param_set(parsed_msg.param_id, parsed_msg.param_value)
+            if param_error ~= 0 then
+               sysid, compid = parsed_msg.sysid, parsed_msg.compid
+               send_param_error_response(chan, sysid, compid, parsed_msg.param_id, param_error)
+            end
         end
     end
 end
