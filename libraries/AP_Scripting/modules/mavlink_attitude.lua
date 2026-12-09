@@ -19,7 +19,7 @@
 
 local MAVLinkAttitude = {}
 
-MAVLinkAttitude.SCRIPT_VERSION = "4.8.0-011"
+MAVLinkAttitude.SCRIPT_VERSION = "4.8.0-012"
 MAVLinkAttitude.SCRIPT_NAME = "MAVLink Attitude"
 MAVLinkAttitude.SCRIPT_NAME_SHORT = "MAVATT"
 
@@ -90,7 +90,7 @@ function MAVLinkAttitude.JitterCorrection(max_lag_ms, convergence_loops)
 
 function MAVLinkAttitude.mavlink_attitude_receiver()
     local self = {}
-    local mavlink_msgs = require("mavlink/mavlink_msgs")
+    local mavlink_msgs = require("MAVLink/mavlink_msgs")
     local ATTITUDE_msgid = mavlink_msgs.get_msgid(ATTITUDE_MESSAGE)
     local msg_map = { [ATTITUDE_msgid] = ATTITUDE_MESSAGE }
     local last_timestamp = millis():tofloat()
