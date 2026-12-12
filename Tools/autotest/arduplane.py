@@ -15738,10 +15738,34 @@ return update, 200
             lead_lands=True,
         )
 
+    def PlaneFollowAppletLeadLandsExitRefused(self):
+        '''Test plane_follow.lua stays in follow, and says so, when the lead lands and the exit mode is refused'''
+        self.run_plane_follow_applet(
+            FOLL_OFS_TYPE=1,
+            FOLL_OFS_X=-35,
+            FOLL_OFS_Y=10,
+            follower_params={
+                "ROLL_LIMIT_DEG": 40,
+                "RLL2SRV_TCONST": 0.6,
+                "NAVL1_PERIOD": 19,
+                "NAVL1_DAMPING": 0.9,
+                "AIRSPEED_MIN": 19,
+                "AIRSPEED_MAX": 26,
+            },
+            target_params={
+                "ROLL_LIMIT_DEG": 20,
+                "RLL2SRV_TCONST": 0.6,
+                "NAVL1_PERIOD": 19,
+                "NAVL1_DAMPING": 0.9,
+            },
+            lead_lands=True,
+            refused_exit_mode=19,  # QLOITER, which a plane without a quadplane refuses
+        )
+
     def run_plane_follow_applet(self, FOLL_OFS_TYPE=0, FOLL_OFS_X=50, FOLL_OFS_Y=0, enforce_offset=True,
                                 follower_params=None, target_params=None, lead_roll_wobble_deg=0,
                                 max_roll_amplification=None, max_turn_heading_error_deg=None, far_lead_turn=False,
-                                lead_lands=False):
+                                lead_lands=False, refused_exit_mode=None):
         '''run the dual-SITL plane_follow.lua test.  FOLL_OFS_TYPE 0 is
         north/east/down, 1 is relative to the target's heading.  Without
         enforce_offset the offset error is reported per target leg but does
@@ -15761,7 +15785,10 @@ return update, 200
         target's new heading, and the rest of the test is skipped.  With
         lead_lands the target is sent to land once the follower has acquired
         it, and the follower must leave follow mode, still airborne, once the
-        target has stopped; the rest of the test is skipped.'''
+        target has stopped; the rest of the test is skipped.  With
+        refused_exit_mode, which needs lead_lands, FOLLP_EXIT_MODE is set to a
+        mode the follower refuses and it must instead stay in GUIDED, warning
+        that it can't change mode.'''
         FOLL_OFS_Z = -10
         # far_lead_turn: follow is enabled once the target is this far away
         FAR_ENABLE_SEPARATION_M = 900
@@ -15896,6 +15923,16 @@ return update, 200
             # budget below, so allow longer before abandoning the target and
             # let the wait below decide when the test has actually failed.
             self.set_parameter("FOLLP_TIMEOUT", 30)
+            if refused_exit_mode is not None:
+                # the script reads FOLLP_EXIT_MODE when it loads
+                self.set_parameter("FOLLP_EXIT_MODE", refused_exit_mode)
+                self.reboot_sitl()
+                self.wait_text(
+                    "Plane Follow .* script loaded",
+                    timeout=30,
+                    regex=True,
+                    check_context=True,
+                )
             # The follower streams telemetry at the *simulated* rate, so the
             # default 10Hz becomes 150Hz of wall-clock traffic at fifteen
             # times realtime.  When the harness cannot read that fast enough
@@ -16182,7 +16219,8 @@ return update, 200
                     "(%.1fm > FOLL_DIST_MAX %.0fm)" % (sep, FOLL_DIST_MAX))
 
             if lead_lands:
-                self.lead_lands_check(target_mav, target_sysid, latest_gpi, DRAIN_INTERVAL_S)
+                self.lead_lands_check(target_mav, target_sysid, latest_gpi, DRAIN_INTERVAL_S,
+                                      exit_refused=refused_exit_mode is not None)
                 self.disarm_vehicle(force=True)
                 self.disarm_vehicle(mav=target_mav, force=True, target_sysid=target_sysid)
                 return
@@ -16498,10 +16536,12 @@ return update, 200
         finally:
             self.stop_additional_vehicle(target_sitl, target_mav)
 
-    def lead_lands_check(self, target_mav, target_sysid, latest_gpi, drain_interval_s):
+    def lead_lands_check(self, target_mav, target_sysid, latest_gpi, drain_interval_s, exit_refused=False):
         '''follower is following the target.  Send the target to land.  Once
         it has stopped on the ground the follower must leave GUIDED for LOITER
-        (FOLLP_EXIT_MODE), still flying.  This uses the default exit limits.'''
+        (FOLLP_EXIT_MODE), still flying.  This uses the default exit limits.
+        With exit_refused the exit mode cannot be entered, so the follower must
+        stay in GUIDED and say so.'''
         LAND_MISSION_ITEM = 10
         STOPPED_SPEED_MS = 1
         # the script waits 3s below the limits before exiting
@@ -16536,7 +16576,16 @@ return update, 200
                     self.progress("Lead speed %.1fm/s alt %.1fm, follower alt %.1fm mode %s" % (
                         lead_speed, lead_alt, follower_alt, mode))
                     last_report = now
-                if mode == "LOITER":
+                if exit_refused:
+                    if mode != "GUIDED":
+                        raise NotAchievedException("Follower left GUIDED for %s but the exit mode is refused" % mode)
+                    if lead_stopped_at is not None and now - lead_stopped_at > EXIT_GRACE_S:
+                        self.wait_text("PFollow: lead landed, can't change to mode", check_context=True, timeout=10)
+                        if self.statustext_in_collections("PFollow: lead landed, follow exited"):
+                            raise NotAchievedException("Follower announced it exited follow but is still in GUIDED")
+                        self.progress("Follower stayed in GUIDED and reported the refused exit mode")
+                        return
+                elif mode == "LOITER":
                     if follower_alt < MIN_EXIT_ALT_M:
                         raise NotAchievedException("Follower exited at %.1fm, it has followed the lead down" % follower_alt)
                     self.progress("Follower left follow for LOITER at %.1fm after the lead stopped" % follower_alt)
@@ -18024,6 +18073,7 @@ return update, 200
             Test(self.PlaneFollowAppletFarLeadTurn, speedup=10),
             Test(self.PlaneFollowAppletLeadLands, speedup=10),
             Test(self.PlaneFollowAppletLeadLandsAbsAlt, speedup=10),
+            Test(self.PlaneFollowAppletLeadLandsExitRefused, speedup=10),
             self.AVAILABLE_MODES,
             self.MAVLinkCommandRejections,
             self.MAV_CMD_GUIDED_CHANGE_HEADING,
