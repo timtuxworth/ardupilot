@@ -25,7 +25,7 @@
    FOLLP_TURN_DEG - if the target is more than this many degrees left or right, assume it's turning
 --]]
 
-SCRIPT_VERSION = "4.7.0-079"
+SCRIPT_VERSION = "4.7.0-080"
 SCRIPT_NAME = "Plane Follow"
 SCRIPT_NAME_SHORT = "PFollow"
 
@@ -332,6 +332,7 @@ local exit_mode = FOLLP_EXIT_MODE:get()
 local LEAD_LANDED_S = 3
 local lead_landed_since_ms = nil
 local lead_landed_sysid = nil
+local lead_landed_warn_ms = nil
 local lead_landed_alt_warned = false
 
 -- true when the lead is below FOLLP_EXIT_SPD and/or FOLLP_EXIT_ALT, whichever are set
@@ -919,11 +920,17 @@ function Update()
          lead_landed_since_ms = now_ms
          lead_landed_sysid = lead_sysid
       elseif (now_ms - lead_landed_since_ms):tofloat() > LEAD_LANDED_S * 1000 then
-         follow_mode.enabled = false
-         lead_landed_since_ms = nil
-         vehicle:set_mode(exit_mode)
-         gcs:send_text(MAV_SEVERITY.INFO, SCRIPT_NAME_SHORT .. ": lead landed, follow exited")
-         return
+         -- keep following, and try again, if the vehicle refuses the exit mode
+         if vehicle:set_mode(exit_mode) then
+            follow_mode.enabled = false
+            lead_landed_since_ms = nil
+            gcs:send_text(MAV_SEVERITY.INFO, SCRIPT_NAME_SHORT .. ": lead landed, follow exited")
+            return
+         end
+         if lead_landed_warn_ms == nil or (now_ms - lead_landed_warn_ms):tofloat() > 5000 then
+            lead_landed_warn_ms = now_ms
+            gcs:send_text(MAV_SEVERITY.WARNING, SCRIPT_NAME_SHORT .. string.format(": lead landed, can't change to mode %d", exit_mode))
+         end
       end
    else
       lead_landed_since_ms = nil
