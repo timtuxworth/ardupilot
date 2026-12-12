@@ -26,7 +26,10 @@ import traceback
 if "pymavlink" in sys.modules:
     raise RuntimeError("pymavlink was imported before modules/mavlink was put first on the path")
 else:
-    sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "modules", "mavlink"))
+    pymavlink_dir = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "modules", "mavlink")
+    sys.path.insert(0, pymavlink_dir)
+    import pymavlink_dialects
+    pymavlink_dialects.refresh(pymavlink_dir)
 
 from pymavlink.generator import mavtemplate
 
