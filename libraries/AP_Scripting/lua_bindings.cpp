@@ -157,7 +157,6 @@ int lua_mavlink_receive_chan(lua_State *L) {
     return 0;
 }
 
-// receive_message returns the message as a MAVLink wire frame, not the layout of a C structure
 int lua_mavlink_receive_message(lua_State *L) {
     fix_dot_access_never_add_another_call(L, "mavlink");
 
@@ -170,34 +169,21 @@ int lua_mavlink_receive_message(lua_State *L) {
         return luaL_error(L, "RX not initialized");
     }
 
-    if (!rx_buffer->pop(entry)) {
-        // no MAVLink to handle, just return no results
-        return 0;
-    }
-
-    // serialize as _mavlink_resend_uart does: the payload length, checksum and
-    // signature are those received, so the CRC and signature remain valid
-    const mavlink_message_t &msg = entry.msg;
     uint8_t frame[MAVLINK_MAX_PACKET_LEN];
-    const uint8_t header_len = mavlink_header_to_send_buffer(frame, &msg);
-    if (header_len == 0) {
-        // 32 bit IDs cannot be represented in a MAVLink 1 frame
-        return 0;
-    }
-    uint16_t len = header_len;
-    memcpy(&frame[len], _MAV_PAYLOAD(&msg), msg.len);
-    len += msg.len;
-    frame[len++] = msg.checksum & 0xFF;
-    frame[len++] = msg.checksum >> 8;
-    if (msg.magic != MAVLINK_STX_MAVLINK1 && (msg.incompat_flags & MAVLINK_IFLAG_SIGNED) != 0) {
-        memcpy(&frame[len], msg.signature, MAVLINK_SIGNATURE_BLOCK_LEN);
-        len += MAVLINK_SIGNATURE_BLOCK_LEN;
+    while (rx_buffer->pop(entry)) {
+        const uint16_t len = mavlink_msg_to_send_buffer(frame, &entry.msg);
+        if (len == 0) {
+            // 32 bit IDs cannot be represented in a MAVLink 1 frame, try the next message
+            continue;
+        }
+        lua_pushlstring(L, (const char *)frame, len);
+        lua_pushinteger(L, entry.chan);
+        *new_uint32_t(L) = entry.timestamp_ms;
+        return 3;
     }
 
-    lua_pushlstring(L, (const char *)frame, len);
-    lua_pushinteger(L, entry.chan);
-    *new_uint32_t(L) = entry.timestamp_ms;
-    return 3;
+    // no MAVLink to handle, just return no results
+    return 0;
 }
 
 int lua_mavlink_register_rx_msgid(lua_State *L) {
