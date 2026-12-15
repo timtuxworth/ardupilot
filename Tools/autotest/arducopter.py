@@ -28314,6 +28314,16 @@ return update()
             self.mav.mav.srcSystem = 70000
             self.mav.mav.command_long_send(self.sysid_thismav(), 1, 31002, 5, 3, 0, 0, 0, 0, 0, 0)
             self.wait_statustext("frame param1=3 sysid=70000 signed=true conf=5", check_context=True)
+
+            # a sender that does not trim the payload: the frame keeps its length and CRC
+            self.mav.mav.signing.sign_outgoing = False
+            self.mav.mav.srcSystem = old_srcSystem
+            payload = struct.pack('<7fHBBB', 4, 0, 0, 0, 0, 0, 0, 31002, self.sysid_thismav(), 1, 0)
+            header = struct.pack('<BBBBBBB', len(payload), 0, 0, 0, old_srcSystem, 250, 76) + b'\0\0'
+            crc = mavutil.x25crc(header + payload)
+            crc.accumulate(bytes([152]))  # COMMAND_LONG crc extra
+            self.mav.write(b'\xfd' + header + payload + struct.pack('<H', crc.crc))
+            self.wait_statustext("frame param1=4 sysid=%u signed=false conf=0" % old_srcSystem, check_context=True)
         finally:
             self.mav.mav.srcSystem = old_srcSystem
             self.mav.mav.signing.sign_outgoing = False
