@@ -171,10 +171,20 @@ int lua_mavlink_receive_message(lua_State *L) {
 
     uint8_t frame[MAVLINK_MAX_PACKET_LEN];
     while (rx_buffer->pop(entry)) {
-        const uint16_t len = mavlink_msg_to_send_buffer(frame, &entry.msg);
+        // keep the received payload length, mavlink_msg_to_send_buffer() would trim it and invalidate the CRC
+        const mavlink_message_t &msg = entry.msg;
+        uint16_t len = mavlink_header_to_send_buffer(frame, &msg);
         if (len == 0) {
             // 32 bit IDs cannot be represented in a MAVLink 1 frame, try the next message
             continue;
+        }
+        memcpy(&frame[len], _MAV_PAYLOAD(&msg), msg.len);
+        len += msg.len;
+        frame[len++] = msg.checksum & 0xFF;
+        frame[len++] = msg.checksum >> 8;
+        if (msg.magic != MAVLINK_STX_MAVLINK1 && (msg.incompat_flags & MAVLINK_IFLAG_SIGNED) != 0) {
+            memcpy(&frame[len], msg.signature, MAVLINK_SIGNATURE_BLOCK_LEN);
+            len += MAVLINK_SIGNATURE_BLOCK_LEN;
         }
         lua_pushlstring(L, (const char *)frame, len);
         lua_pushinteger(L, entry.chan);
