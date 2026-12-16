@@ -21,16 +21,31 @@ public:
     static_assert(sizeof(Record) == 15, "legacy mission record changed");
 
     uint16_t capacity() const {
+#if AP_MISSION_PAGED_STORAGE
+        if (fd >= 0) {
+            return file_capacity;
+        }
+#endif
         return storage.size() < 4 ? 0 : (storage.size() - 4U) / sizeof(Record);
     }
-    uint32_t version() const { return storage.read_uint32(0); }
-    void set_version(uint32_t version) { storage.write_uint32(0, version); }
+    bool read_version(uint32_t &version) const;
+    bool set_version(uint32_t version);
 #if AP_SDCARD_STORAGE_ENABLED
-    bool attach_file(const char *path, uint16_t kb) { return storage.attach_file(path, kb); }
+    bool attach_file(const char *path, uint16_t kb, uint16_t count);
 #endif
     bool read(uint32_t index, Record &record) const;
     bool write(uint32_t index, const Record &record);
 
 private:
+#if AP_MISSION_PAGED_STORAGE
+    // AP_Mission serialises record access with _rsem. Writes go straight
+    // through to the file, so eviction never needs a writeback.
+    int fd = -1;
+    uint16_t file_capacity;
+    static constexpr uint32_t PAGE_ITEMS = 64;
+    mutable Record page[PAGE_ITEMS];
+    mutable uint32_t first = UINT32_MAX;
+    bool prepare_file(int file, uint32_t size, uint16_t count);
+#endif
     StorageAccess storage{StorageManager::StorageMission};
 };

@@ -69,25 +69,21 @@ void AP_Mission::init()
     if (bc != nullptr) {
         const auto size_kb = bc->get_sdcard_mission_kb();
         if (size_kb > 0) {
-            _failed_sdcard_storage = !_storage.attach_file(AP_MISSION_SDCARD_FILENAME, size_kb);
-            if (_failed_sdcard_storage) {
-                // wipe mission if storage not available, but don't save. This allows sdcard error to be fixed and reboot
-                _cmd_total.set(0);
-            }
+            _failed_sdcard_storage = !_storage.attach_file(AP_MISSION_SDCARD_FILENAME, size_kb, _cmd_total.get());
         }
     }
+    if (!_failed_sdcard_storage)
 #endif
-
-    _commands_max = _storage.capacity();
-    if (_cmd_total.get() > _commands_max) {
-        // wipe mission if storage not available, but don't save. This allows sdcard error to be fixed and reboot
-        _cmd_total.set(0);
+    {
+        if (check_eeprom_version()) {
+            _commands_max = _storage.capacity();
+        }
     }
-
-
-    // check_eeprom_version - checks version of missions stored in eeprom matches this library
-    // command list will be cleared if they do not match
-    check_eeprom_version();
+    if (_commands_max == 0 || _cmd_total.get() > _commands_max) {
+        // Leave the saved count intact so restoring the file or firmware works.
+        _cmd_total.set(0);
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Mission storage unavailable");
+    }
 
     // initialize the jump tracking array
     init_jump_tracking();
@@ -549,6 +545,9 @@ bool AP_Mission::add_cmd(Mission_Command& cmd)
     // Add home if its not already present
     if (_cmd_total < 1) {
         write_home_to_storage();
+        if (_cmd_total < 1) {
+            return false;
+        }
     }
 
     // attempt to write the command to storage
@@ -951,7 +950,7 @@ bool AP_Mission::read_cmd_from_storage(uint16_t index, Mission_Command& cmd) con
         // NOTE!  no 16-bit command may be stored_in_location as only
         // 10 bytes are available for storage and lat/lon/alt required
         // 4*sizeof(float) == 12 bytes of storage.
-        if (b1 == 0) {
+        if (record.bytes[0] == 0) {
             AP_HAL::panic("May not store location for 16-bit commands");
         }
 #endif
@@ -2603,18 +2602,21 @@ void AP_Mission::increment_jump_times_run(Mission_Command& cmd, jump_tracking_ar
     return;
 }
 
-// check_eeprom_version - checks version of missions stored in eeprom matches this library
-// command list will be cleared if they do not match
-void AP_Mission::check_eeprom_version()
+bool AP_Mission::check_eeprom_version()
 {
-    uint32_t eeprom_version = _storage.version();
-
-    // if eeprom version does not match, clear the command list and update the eeprom version
-    if (eeprom_version != AP_MISSION_EEPROM_VERSION) {
-        if (clear()) {
-            _storage.set_version(AP_MISSION_EEPROM_VERSION);
-        }
+    uint32_t version;
+    if (!_storage.read_version(version)) {
+        return false;
     }
+    if (version == AP_MISSION_EEPROM_VERSION) {
+        return true;
+    }
+    // Only initialise erased storage. A different format may belong to
+    // newer firmware and must survive a downgrade.
+    if (version != 0 && version != UINT32_MAX) {
+        return false;
+    }
+    return clear() && _storage.set_version(AP_MISSION_EEPROM_VERSION);
 }
 
 // find the nearest landing sequence starting point (DO_LAND_START) and
