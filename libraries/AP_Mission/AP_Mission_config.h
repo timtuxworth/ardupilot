@@ -27,3 +27,8 @@
 
 // Synchronous cache misses still need latency testing before hardware use.
 #define AP_MISSION_PAGED_STORAGE (AP_SDCARD_STORAGE_ENABLED && CONFIG_HAL_BOARD == HAL_BOARD_SITL)
+
+// Keep the prototype off hardware pending storage timing and power-loss tests.
+#ifndef AP_MISSION_LOITER_EXTENSIONS_ENABLED
+#define AP_MISSION_LOITER_EXTENSIONS_ENABLED (CONFIG_HAL_BOARD == HAL_BOARD_SITL)
+#endif

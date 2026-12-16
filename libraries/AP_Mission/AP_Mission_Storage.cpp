@@ -116,6 +116,7 @@ bool AP_Mission_Storage::attach_file(const char *path, uint16_t kb, uint16_t cou
         AP::FS().close(file);
         return false;
     }
+    file_size = size;
     file_capacity = (size - 4U) / sizeof(Record);
     fd = file;
     return true;

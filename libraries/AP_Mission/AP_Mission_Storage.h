@@ -3,6 +3,11 @@
 // Keep the original header, home record and record stride on internal storage.
 class AP_Mission_Storage {
 public:
+    struct Loiter {
+        float turns;
+        float radius_m; // signed
+    };
+
     struct Record {
         uint8_t bytes[AP_MISSION_EEPROM_COMMAND_SIZE];
 
@@ -35,6 +40,41 @@ public:
 #endif
     bool read(uint32_t index, Record &record) const;
     bool write(uint32_t index, const Record &record);
+#if AP_MISSION_LOITER_EXTENSIONS_ENABLED
+    void load_extensions(uint16_t count);
+    bool read_loiter(uint16_t index, Loiter &loiter, bool &found) const;
+    bool store(uint16_t index, const Record &record, uint16_t count, const Loiter *loiter);
+    void truncate(uint16_t count);
+
+private:
+    struct PACKED Footer {
+        uint32_t magic;
+        uint16_t version;
+        uint16_t items;
+        uint16_t entries;
+        uint32_t mission_crc;
+        uint32_t crc;
+    };
+    struct PACKED Entry {
+        uint16_t index;
+        float turns;
+        float radius_m;
+    };
+    static_assert(sizeof(Footer) == 18 && sizeof(Entry) == 10, "extension layout changed");
+    uint16_t entries;
+    uint32_t records_crc;
+    uint32_t entries_crc;
+    uint32_t size_bytes() const;
+    bool tail_read(uint32_t distance, void *data, uint16_t len) const;
+    bool tail_write(uint32_t distance, const void *data, uint16_t len);
+    bool read_entry(uint16_t slot, Entry &entry) const;
+    bool write_entry(uint16_t slot, const Entry &entry);
+    bool find_entry(uint16_t index, uint16_t &slot, bool &found) const;
+    bool scan_records(uint16_t count);
+    bool scan_entries(uint16_t count);
+    bool save_footer(uint16_t count);
+    void discard_extensions();
+#endif
 
 private:
 #if AP_MISSION_PAGED_STORAGE
@@ -42,6 +82,7 @@ private:
     // through to the file, so eviction never needs a writeback.
     int fd = -1;
     uint16_t file_capacity;
+    uint32_t file_size;
     static constexpr uint32_t PAGE_ITEMS = 64;
     mutable Record page[PAGE_ITEMS];
     mutable uint32_t first = UINT32_MAX;
