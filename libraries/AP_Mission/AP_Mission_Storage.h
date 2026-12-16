@@ -6,6 +6,12 @@ public:
     struct Extension {
         float param1;
         float param3;
+        // Keep the first block byte-compatible with loiter overlays.
+        float param2;
+        float param4;
+        static uint8_t blocks(uint16_t command) {
+            return command == MAV_CMD_NAV_WAYPOINT ? 2 : 1;
+        }
         bool valid(uint16_t command, uint16_t version) const;
     };
 
@@ -64,7 +70,7 @@ public:
 
 private:
     static constexpr uint32_t EXTENSION_MAGIC = 0x3152544C; // LTR1
-    static constexpr uint16_t EXTENSION_VERSION = 2; // version 1 only stored LOITER_TURNS
+    static constexpr uint16_t EXTENSION_VERSION = 3;
     struct PACKED Footer {
         uint32_t magic;
         uint16_t version;
@@ -75,9 +81,17 @@ private:
     };
     struct PACKED Entry {
         uint16_t index;
-        uint8_t payload[sizeof(Extension)];
+        uint8_t payload[8];
+        // MIS_TOTAL is signed 16-bit. Bit 15 marks a continuation.
+        uint16_t item() const { return index & 0x7FFF; }
+        bool continuation() const { return index & 0x8000; }
+        uint16_t key() const { return (item() << 1) | unsigned(continuation()); }
+        void pack(uint16_t i, const Extension &value, uint8_t block) {
+            index = i | (uint16_t(block) << 15);
+            memcpy(payload, reinterpret_cast<const uint8_t *>(&value) + block * sizeof(payload), sizeof(payload));
+        }
     };
-    static_assert(sizeof(Extension) == 8, "extension payload must fit one slot");
+    static_assert(sizeof(Extension) == 16, "extension must fit two slots");
     static_assert(sizeof(Footer) == 18 && sizeof(Entry) == 10, "extension layout changed");
 #if AP_MISSION_ATOMIC_UPLOAD
     struct PACKED Journal {
@@ -104,6 +118,8 @@ private:
     bool publish(const Journal &header, const uint8_t *data, AP_Int16 &total);
 #endif
     uint16_t entries;
+    uint16_t continuations;
+    bool read_value(uint16_t slot, uint16_t index, Extension &value, uint8_t &blocks) const;
     uint32_t records_crc;
     uint32_t entries_crc;
     uint32_t size_bytes() const;

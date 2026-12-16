@@ -1111,7 +1111,7 @@ bool AP_Mission::write_cmd_to_storage(uint16_t index, const Mission_Command& cmd
     const auto record = pack_record(cmd);
     const bool wide_location = cmd.id >= 256 && stored_in_location(cmd.id);
 #if AP_MISSION_EXTENSIONS_ENABLED
-    const AP_Mission_Storage::Extension wide_param {float(cmd.p1), 0};
+    const AP_Mission_Storage::Extension wide_param {float(cmd.p1), 0, 0, 0};
     const auto *extension = cmd.has_extension ? &cmd.extension : nullptr;
     if (wide_location) {
         extension = cmd.p1 != 0 ? &wide_param : nullptr;
@@ -1340,11 +1340,11 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
 #if AP_MISSION_EXTENSIONS_ENABLED
         // Compare the exact MAVLink float representation, including fractions
         // too small for the legacy quantisation. Keep p1 intact for downgrade.
-        const AP_Mission_Storage::Extension legacy {cmd.get_loiter_turns(), cmd.get_loiter_radius_m()};
-        const AP_Mission_Storage::Extension input {packet.param1, abs_radius};
+        const AP_Mission_Storage::Extension legacy {cmd.get_loiter_turns(), cmd.get_loiter_radius_m(), 0, 0};
+        const AP_Mission_Storage::Extension input {packet.param1, abs_radius, 0, 0};
         if (memcmp(&legacy, &input, sizeof(input)) != 0) {
             cmd.has_extension = true;
-            cmd.extension = {packet.param1, packet.param3};
+            cmd.extension = {packet.param1, packet.param3, 0, 0};
         }
 #endif
         cmd.content.location.loiter_ccw = (packet.param3 < 0);
@@ -1368,8 +1368,8 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
         // The legacy record recovers only whole seconds and a direction
         // marker (+1 or -1). Preserve all other radius values, including 0.
         {
-            const AP_Mission_Storage::Extension legacy {float(cmd.p1), cmd.content.location.loiter_ccw ? -1.0f : 1.0f};
-            const AP_Mission_Storage::Extension input {packet.param1, packet.param3};
+            const AP_Mission_Storage::Extension legacy {float(cmd.p1), cmd.content.location.loiter_ccw ? -1.0f : 1.0f, 0, 0};
+            const AP_Mission_Storage::Extension input {packet.param1, packet.param3, 0, 0};
             if (memcmp(&legacy, &input, sizeof(input)) != 0) {
                 cmd.has_extension = true;
                 cmd.extension = input;
