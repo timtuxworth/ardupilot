@@ -16,6 +16,9 @@ public:
         uint16_t id() const { return extended() ? get16(1) : bytes[0]; }
         uint16_t p1() const { return get16(extended() ? 3 : 1); }
         void pack(uint16_t command, uint16_t param, const uint8_t *content);
+        // A wide location uses the usual 16-bit ID but no inline p1.
+        void pack_location16(uint16_t command, uint16_t param, const uint8_t *location);
+        bool unpack_location16(uint16_t &param, uint8_t *location, const Extension *extension) const;
 
     private:
         uint16_t get16(uint8_t offset) const {

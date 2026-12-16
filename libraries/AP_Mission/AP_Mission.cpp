@@ -63,7 +63,8 @@ bool AP_Mission_Storage::Extension::valid(uint16_t command, uint16_t version) co
     case MAV_CMD_NAV_LOITER_TIME:
         return version >= 2 && param1 <= UINT16_MAX;
     default:
-        return false;
+        return version >= 2 && command >= 256 && AP_Mission::cmd_has_location(command) &&
+               param1 >= 1 && param1 <= UINT16_MAX && param1 == floorf(param1) && is_zero(param3);
     }
 }
 #endif
@@ -896,7 +897,7 @@ bool AP_Mission::get_item(uint16_t index, mavlink_mission_item_int_t& ret_packet
 
 struct PACKED Packed_Location_Option_Flags {
     uint8_t relative_alt : 1;           // 1 if altitude is relative to home
-    uint8_t unused1      : 1;           // unused flag (defined so that loiter_ccw uses the correct bit)
+    uint8_t unused1      : 1;           // reserved for required p1 in 16-bit location records
     uint8_t loiter_ccw   : 1;           // 0 if clockwise, 1 if counter clockwise
     uint8_t terrain_alt  : 1;           // this altitude is above terrain
     uint8_t origin_alt   : 1;           // this altitude is above ekf origin
@@ -957,23 +958,32 @@ bool AP_Mission::read_cmd_from_storage(uint16_t index, Mission_Command& cmd) con
     }
     PackedContent packed_content {};
     cmd.id = record.id();
-    cmd.p1 = record.p1();
-    if (record.extended()) {
+    const bool wide_location = cmd.id >= 256 && stored_in_location(cmd.id);
+    if (wide_location) {
+        const AP_Mission_Storage::Extension *extra = nullptr;
+#if AP_MISSION_EXTENSIONS_ENABLED
+        AP_Mission_Storage::Extension value;
+        bool found;
+        if (!_storage.read_extension(index, value, found)) {
+            return false;
+        }
+        if (found) {
+            extra = &value;
+        }
+#endif
+        if (!record.unpack_location16(cmd.p1, packed_content.bytes, extra)) {
+            return false;
+        }
+    } else if (record.extended()) {
+        cmd.p1 = record.p1();
         memcpy(packed_content.bytes, record.bytes + 5, 10);
         format_conversion(record.bytes[0], cmd, packed_content);
     } else {
+        cmd.p1 = record.p1();
         memcpy(packed_content.bytes, record.bytes + 3, 12);
     }
 
     if (stored_in_location(cmd.id)) {
-#if CONFIG_HAL_BOARD == HAL_BOARD_SITL
-        // NOTE!  no 16-bit command may be stored_in_location as only
-        // 10 bytes are available for storage and lat/lon/alt required
-        // 4*sizeof(float) == 12 bytes of storage.
-        if (record.bytes[0] == 0) {
-            AP_HAL::panic("May not store location for 16-bit commands");
-        }
-#endif
         // Location is not PACKED; field-wise copy it:
         cmd.content.location.relative_alt = packed_content.location.flags.relative_alt;
         cmd.content.location.loiter_ccw = packed_content.location.flags.loiter_ccw;
@@ -1035,6 +1045,9 @@ bool AP_Mission::stored_in_location(uint16_t id)
     case MAV_CMD_NAV_VTOL_TAKEOFF:
     case MAV_CMD_NAV_VTOL_LAND:
     case MAV_CMD_NAV_PAYLOAD_PLACE:
+    // Storage classification only. The upload parser still rejects gates
+    // until a vehicle implements their execution semantics.
+    case MAV_CMD_CONDITION_GATE:
     case MAV_CMD_NAV_FENCE_POLYGON_VERTEX_INCLUSION:
     case MAV_CMD_NAV_FENCE_POLYGON_VERTEX_EXCLUSION:
     case MAV_CMD_NAV_FENCE_CIRCLE_INCLUSION:
@@ -1081,12 +1094,21 @@ bool AP_Mission::write_cmd_to_storage(uint16_t index, const Mission_Command& cmd
     }
 
     AP_Mission_Storage::Record record;
-    record.pack(cmd.id, cmd.p1, packed.bytes);
+    const bool wide_location = cmd.id >= 256 && stored_in_location(cmd.id);
+    if (wide_location) {
+        record.pack_location16(cmd.id, cmd.p1, packed.bytes);
+    } else {
+        record.pack(cmd.id, cmd.p1, packed.bytes);
+    }
 #if AP_MISSION_EXTENSIONS_ENABLED
+    const AP_Mission_Storage::Extension wide_param {float(cmd.p1), 0};
     const auto *extension = cmd.has_extension ? &cmd.extension : nullptr;
+    if (wide_location) {
+        extension = cmd.p1 != 0 ? &wide_param : nullptr;
+    }
     const bool stored = _storage.store(index, record, _cmd_total.get(), extension);
 #else
-    const bool stored = _storage.write(index, record);
+    const bool stored = (!wide_location || cmd.p1 == 0) && _storage.write(index, record);
 #endif
     if (!stored) {
         return false;
