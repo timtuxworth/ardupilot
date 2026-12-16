@@ -103,6 +103,12 @@ def exercise(old, new, sd_kb):
             upload(link, 1, -370, 100)
         with boot(new, directory) as link:
             check(link, 1, -370, 100)
+        # Once the edit has been observed, undoing it on old firmware
+        # must not revive the earlier precision.
+        with boot(old, directory) as link:
+            upload(link, 1, -370)
+        with boot(new, directory) as link:
+            check(link, 1, -370)
             upload(link, 2.75, 1005)
         if sd_kb:
             path = Path(directory) / "mission.stg"

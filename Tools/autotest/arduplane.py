@@ -7792,6 +7792,18 @@ return update()
         self.set_parameter("SCR_USER1", count + 1)
         self.wait_text("Failed to create WP %u" % count, check_context=True)
         self.assert_parameter_value("MIS_TOTAL", count)
+        # Thirteen free bytes cannot hold even the smallest extension.
+        # Reject the replacement before modifying the original waypoint.
+        kind = mavutil.mavlink.MAV_MISSION_TYPE_MISSION
+        self.mav.mav.mission_write_partial_list_send(1, 1, 1, 1, kind)
+        self.assert_receive_mission_item_request(kind, 1)
+        self.mav.mav.mission_item_int_send(
+            1, 1, 1, mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT,
+            mavutil.mavlink.MAV_CMD_NAV_LOITER_TURNS, 0, 1, 1.5, 0, -375.5, 0,
+            -353629380, 1491650850, 100, kind)
+        ack = self.assert_receive_message("MISSION_ACK")
+        if ack.type != mavutil.mavlink.MAV_MISSION_ERROR:
+            raise NotAchievedException("Expected full-storage rejection: %s" % ack)
         self.wait_ready_to_arm()
         self.reboot_sitl()
         self.assert_parameter_value("MIS_TOTAL", count)
