@@ -139,7 +139,7 @@ bool AP_Mission_Storage::scan_records(uint16_t count)
 bool AP_Mission_Storage::scan_entries(uint16_t count)
 {
     entries_crc = 0;
-    continuations = 0;
+    write_version = 2;
     uint16_t previous = 0;
     for (uint16_t i = 0; i < entries; i++) {
         Entry entry;
@@ -147,7 +147,13 @@ bool AP_Mission_Storage::scan_entries(uint16_t count)
             (entry.continuation() && entry.key() != previous + 1U)) {
             return false;
         }
-        continuations += unsigned(entry.continuation());
+        if (!entry.continuation()) {
+            Record record;
+            if (!read(entry.item(), record)) {
+                return false;
+            }
+            write_version = MAX(write_version, Extension::version_for(record.id()));
+        }
         previous = entry.key();
         entries_crc = extend_crc(entries_crc, &entry, sizeof(entry));
     }
@@ -218,7 +224,7 @@ bool AP_Mission_Storage::save_footer(uint16_t count)
         const uint32_t clear = 0;
         return tail_write(sizeof(Footer), &clear, sizeof(clear));
     }
-    Footer footer {EXTENSION_MAGIC, uint16_t(continuations ? EXTENSION_VERSION : 2), count, entries,
+    Footer footer {EXTENSION_MAGIC, write_version, count, entries,
                    extend_crc(records_crc, &count, sizeof(count)), 0};
     footer.crc = extend_crc(entries_crc, &footer, offsetof(Footer, crc));
     return tail_write(sizeof(footer), &footer, sizeof(footer));
@@ -287,7 +293,7 @@ bool AP_Mission_Storage::store(uint16_t index, const Record &record, uint16_t co
             return false;
         }
         if (incremental) {
-            continuations += block;
+            write_version = MAX(write_version, Extension::version_for(record.id()));
             entries_crc = extend_crc(entries_crc, &entry, sizeof(entry));
         }
     }

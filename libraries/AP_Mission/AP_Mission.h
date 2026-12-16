@@ -469,6 +469,37 @@ public:
             return HIGHBYTE(p1);
         }
 
+        // Single scalar codecs store a magnitude in p1 and keep direction
+        // in the legacy location flags.
+        float precise_p1() const {
+#if AP_MISSION_EXTENSIONS_ENABLED
+            if (has_extension) {
+                return extension.param1;
+            }
+#endif
+            return p1;
+        }
+
+        // Access the four floating-point MAVLink parameters without
+        // changing packed command layouts used by legacy firmware.
+        float precise_param(uint8_t number, float legacy) const {
+#if AP_MISSION_EXTENSIONS_ENABLED
+            if (has_extension) {
+                switch (number) {
+                case 1:
+                    return extension.param1;
+                case 2:
+                    return extension.param2;
+                case 3:
+                    return extension.param3;
+                case 4:
+                    return extension.param4;
+                }
+            }
+#endif
+            return legacy;
+        }
+
         float get_loiter_turns() const {
 #if AP_MISSION_EXTENSIONS_ENABLED
             if (has_extension) {
@@ -511,7 +542,7 @@ public:
          */
         float get_arc_angle_rad(void) const {
             const float sign = (content.location.loiter_ccw == 0) ? 1.0f : -1.0f;
-            return radians(float(p1) * sign);
+            return radians(precise_p1() * sign);
         }
     };
 
