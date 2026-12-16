@@ -22,8 +22,8 @@ void AP_Mission_Storage::Record::pack(uint16_t command, uint16_t param, const ui
     memcpy(bytes + 5, content, 10);
 }
 
-// Bit 1 is reserved in Packed_Location_Option_Flags. Use it only in
-// wide location records so losing a required p1 cannot silently mean zero.
+// Wide records own bit 1 of Packed_Location_Option_Flags. Never interpret
+// it as a default parameter here or accept a missing required p1.
 static constexpr uint8_t REQUIRED_P1 = 1U << 1;
 
 void AP_Mission_Storage::Record::pack_location16(uint16_t command, uint16_t param, const uint8_t *location)
