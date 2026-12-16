@@ -40,19 +40,54 @@ needs a separate compatibility decision. A reader for legacy data only
 solves the upgrade direction. Do not automatically convert a legacy mission
 on boot or on an ordinary edit.
 
-## LOITER_TURNS extension (SITL prototype)
+## Command extensions (SITL prototype)
 
-The original header and all 15-byte records remain readable by old firmware.
+The original header and legacy record layouts remain readable by old firmware.
+The updated reader accepts version 1 (turns only) and writes version 2 on
+extension changes. The command ID in the CRC-protected base selects the
+decoder. An unknown combination invalidates the overlay. Earlier prototypes
+will use legacy values for a version 2 overlay.
+
+### LOITER_TURNS
+
 The legacy turn count, scaled radius, direction and exit flags are written
 as before. If the decoded turn count and radius match the uploaded floats
 exactly, that item requires no extension. The prototype accepts finite
 turn counts from 0 through 255 and signed radii up to 65,535 metres in
 magnitude. Existing vehicle limits and default radius behaviour still apply.
 
+### LOITER_TIME
+
+The base holds whole seconds and direction. Legacy firmware reports a
+radius of +1 or -1. Version 2 retains fractional seconds and the signed
+radius as MAVLink floats whenever the legacy round trip would change them.
+This includes an explicit zero radius. Accepted durations range from 0 to
+65,535 seconds. Vehicle timers round to milliseconds. Plane uses the radius
+for its orbit and keeps the configured default for magnitudes up to one
+metre. Copter and Rover retain their hold behaviour.
+
+### Location commands above 255
+
+The storage codec can encode a one-byte tag, a 16-bit command ID and all
+12 packed location bytes in a single record. No extension is needed for
+zero p1. A nonzero p1 uses the first extension float (all uint16 values
+are exactly representable), with the second reserved as zero. Bit 1 of
+the location flags marks this extension as required. A missing required
+entry causes a read failure. Existing 16-bit non-location records keep
+their original layout.
+
+Old firmware cannot interpret a new location command safely just because
+the record fits. The codec tests use CONDITION_GATE (4501). The mission
+upload parser still rejects it. Before enabling any such command, define
+vehicle behaviour and a downgrade policy for missions without a safe
+legacy equivalent.
+
+### Storage and integrity
+
 When needed, the last 18 bytes hold a packed footer with four magic bytes
 (`LTR1`), a 16-bit format version, 16-bit mission and entry counts, and
 two CRC32 values. Each preceding 10-byte entry contains a 16-bit mission
-index and the two original floats. Entry zero lies immediately before the
+index and an eight-byte command payload. Entry zero lies immediately before the
 footer. Indices increase towards lower addresses. The first extended item
 costs 28 bytes, each additional item costs 10. On Plane SITL the first
 extension reduces capacity from 655 to 654 total records.
@@ -77,6 +112,38 @@ MAVLink 2 enabled. The test launches each executable on SITL instance 71
 in the same temporary directory for each backend. It tests internal and
 64 KiB SD storage, including the identical-rewrite limitation. The SD case
 also flips a bit in an extension and verifies legacy recovery.
+
+Supply `--previous TURNS_ONLY_PLANE` to also exercise a version 1 overlay.
+Run `Tools/autotest/mission_storage_stress.py NEW_PLANE --steps 150` with
+MAVLink 2 enabled for instance 72. A seeded reference mission is checked
+after every replacement, resize and partial edit. The test kills SITL
+during a full upload, then separately assembles storage images from byte
+prefixes of two writes and boots the real reader. These scenarios cover
+internal storage, a buffered SD file and a paged SD file. They do not
+model physical flash erase failures or SD controller reordering.
+
+### Interrupted upload policy under consideration
+
+The CRC binds precision to the current records. A partially received
+mission can have a valid CRC. A torn base record can itself be wrong even
+when the overlay is discarded. Neither case has transactional recovery yet.
+
+For SD, stage the full incoming mission separately. Validate, flush and
+verify it before publishing a committed generation. Recovery must retain
+the previous complete generation until publication is durable. Account for
+the legacy file name and separately persisted MIS_TOTAL on downgrade.
+
+For internal storage, first receive into bounded spare RAM when available
+so an interrupted transfer leaves persistent data untouched. A power cut
+during commit still needs a durable undo journal or second copy. Use spare
+space for changed records only when it fits. If neither fits, preserving
+arbitrary old and new missions simultaneously is impossible. A possible
+fallback is to durably mark the mission unavailable before overwriting it
+and publish the count only after successful verification. This requires
+ordered persistent writes and proof that old firmware also sees an empty
+mission after a cut. A RAM-only flag or a marker that old firmware ignores
+cannot provide that guarantee. Reject an update if those guarantees are
+required but unavailable.
 
 ## Evaluating 14-byte waypoints
 
