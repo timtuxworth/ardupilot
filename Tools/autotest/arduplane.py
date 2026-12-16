@@ -7799,7 +7799,9 @@ return update()
         # Reject the replacement before modifying the original waypoint.
         kind = mavutil.mavlink.MAV_MISSION_TYPE_MISSION
         self.mav.mav.mission_write_partial_list_send(1, 1, 1, 1, kind)
-        self.assert_receive_mission_item_request(kind, 1)
+        request = self.assert_receive_message("MISSION_REQUEST")
+        if request.seq != 1 or request.mission_type != kind:
+            raise NotAchievedException("Unexpected partial request: %s" % request)
         self.mav.mav.mission_item_int_send(
             1, 1, 1, mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT,
             mavutil.mavlink.MAV_CMD_NAV_LOITER_TURNS, 0, 1, 1.5, 0, -375.5, 0,
