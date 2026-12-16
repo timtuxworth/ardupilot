@@ -127,11 +127,9 @@ bool AP_Mission_Storage::scan_entries(uint16_t count)
     uint16_t previous = 0;
     for (uint16_t i = 0; i < entries; i++) {
         Entry entry;
-        Record record;
         if (!read_entry(i, entry) || entry.index <= previous || entry.index >= count ||
             !isfinite(entry.turns) || entry.turns < 0 || entry.turns > 255 ||
-            !isfinite(entry.radius_m) || fabsf(entry.radius_m) > UINT16_MAX ||
-            !read(entry.index, record) || record.id() != MAV_CMD_NAV_LOITER_TURNS) {
+            !isfinite(entry.radius_m) || fabsf(entry.radius_m) > UINT16_MAX) {
             return false;
         }
         previous = entry.index;
@@ -156,11 +154,21 @@ void AP_Mission_Storage::load_extensions(uint16_t count)
         return;
     }
     entries = footer.entries;
-    if (footer.version != LOITER_VERSION || footer.items != count || entries == 0 ||
-        entries >= count || used + sizeof(footer) + entries * sizeof(Entry) > size_bytes() ||
-        !scan_entries(count) || footer.crc != extend_crc(entries_crc, &footer, offsetof(Footer, crc)) ||
-        !scan_records(count) || footer.mission_crc != extend_crc(records_crc, &count, sizeof(count))) {
+    if (footer.version != LOITER_VERSION || entries == 0 || entries >= footer.items ||
+        used + sizeof(footer) + entries * sizeof(Entry) > size_bytes() ||
+        !scan_entries(footer.items) || footer.crc != extend_crc(entries_crc, &footer, offsetof(Footer, crc)) ||
+        !scan_records(count)) {
         discard_extensions();
+        return;
+    }
+    if (footer.items != count || footer.mission_crc != extend_crc(records_crc, &count, sizeof(count))) {
+        // After observing an edit, restoring the original legacy bytes must
+        // not resurrect stale precision. Only clear a verified footer that
+        // lies entirely outside the active mission.
+        discard_extensions();
+        if (!save_footer(count)) {
+            GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Mission: stale footer write failed");
+        }
     }
 }
 
