@@ -7816,6 +7816,29 @@ return update()
         self.set_parameter("SCR_USER6", count)
         self.wait_text("Compared spiral of size %u OK" % count, check_context=True)
 
+        # Grow the same legacy file, then exercise the final partial cache
+        # page and the first records whose byte offsets exceed UINT16_MAX.
+        self.set_parameter("SCR_USER6", 0)
+        self.set_parameter("BRD_SD_MISSION", 80)
+        self.context_clear_collection("STATUSTEXT")
+        self.reboot_sitl()
+        self.wait_text("Loaded spiral mission creator", check_context=True)
+        self.assert_parameter_value("MIS_TOTAL", count)
+        self.set_parameter("SCR_USER6", count)
+        self.wait_text("Compared spiral of size %u OK" % count, check_context=True)
+
+        count = (80 * 1024 - 4) // 15
+        self.set_parameter("SCR_USER6", 0)
+        self.set_parameter("SCR_USER1", count)
+        self.wait_text("Created spiral of size %u" % count, check_context=True)
+        self.assert_parameter_value("MIS_TOTAL", count)
+        self.context_clear_collection("STATUSTEXT")
+        self.reboot_sitl()
+        self.wait_text("Loaded spiral mission creator", check_context=True)
+        self.assert_parameter_value("MIS_TOTAL", count)
+        self.set_parameter("SCR_USER6", count)
+        self.wait_text("Compared spiral of size %u OK" % count, check_context=True)
+
         self.context_pop()
         self.wait_ready_to_arm()
         self.reboot_sitl()
