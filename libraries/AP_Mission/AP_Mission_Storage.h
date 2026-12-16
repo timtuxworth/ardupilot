@@ -10,7 +10,26 @@ public:
         float param2;
         float param4;
         static uint8_t blocks(uint16_t command) {
-            return command == MAV_CMD_NAV_WAYPOINT ? 2 : 1;
+            switch (command) {
+            case MAV_CMD_NAV_WAYPOINT:
+            case MAV_CMD_NAV_SCRIPT_TIME:
+            case MAV_CMD_NAV_ATTITUDE_TIME:
+            case MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW:
+                return 2;
+            default:
+                return 1;
+            }
+        }
+        static uint16_t version_for(uint16_t command) {
+            switch (command) {
+            case MAV_CMD_NAV_LOITER_TURNS:
+            case MAV_CMD_NAV_LOITER_TIME:
+                return 2;
+            case MAV_CMD_NAV_WAYPOINT:
+                return 3;
+            default:
+                return 4;
+            }
         }
         bool valid(uint16_t command, uint16_t version) const;
     };
@@ -73,7 +92,7 @@ public:
 
 private:
     static constexpr uint32_t EXTENSION_MAGIC = 0x3152544C; // LTR1
-    static constexpr uint16_t EXTENSION_VERSION = 3;
+    static constexpr uint16_t EXTENSION_VERSION = 4;
     struct PACKED Footer {
         uint32_t magic;
         uint16_t version;
@@ -121,7 +140,7 @@ private:
     bool publish(const Journal &header, const uint8_t *data, AP_Int16 &total);
 #endif
     uint16_t entries;
-    uint16_t continuations;
+    uint16_t write_version;
     bool read_value(uint16_t slot, uint16_t index, Extension &value, uint8_t &blocks) const;
     uint32_t records_crc;
     uint32_t entries_crc;
