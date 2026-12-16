@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Check precision and incompatible mission publication against unmodified Plane SITL."""
+# AP_FLAKE8_CLEAN
+
+import argparse
+import functools
+import math
+import tempfile
+
+from pathlib import Path
+
+from mission_storage_compat import boot as start_sitl
+from mission_storage_compat import receive
+from pymavlink import mavutil
+
+M = mavutil.mavlink
+LOC = (-353629380, 1491650850, 100)
+HOME = (16, 0, 0, 0, 0, *LOC)
+GATE = (4501, 0, 1, 0, 0, *LOC)
+PRECISE = [
+    HOME, HOME,
+    (42702, 4, 0.75, 12345.25, -17.03125, 12, -2, 0),
+    (42703, 3.75, -12.25, 5.5, 90.25, 2, 0, 0),
+    (1000, -30.25, 120.5, 0, 0, 16, 0, 1),
+    (1000, math.nan, math.nan, 2.25, -3.5, 0, 0, 1),
+    (17, 0, 0, -50.25, 0, *LOC),
+    (31, 0, -37.5, 0, 0, *LOC),
+    (22, 12.25, 0, 0, 0, *LOC),
+    (21, 14.75, 0, 0, 1, *LOC),
+    (36, -95.75, 0, 0, 0, *LOC),
+]
+LEGACY = [
+    HOME, HOME,
+    (42702, 4, 1, 12344, -17.03125, 12, -2, 0),
+    (42703, 3, -12, 5, 90, 2, 0, 0),
+    (1000, -30, 120, 0, 0, 16, 0, 1),
+    (1000, 127, 0, 2, -3, 0, 0, 1),
+    (17, 0, 0, -50, 0, *LOC),
+    (31, 0, -37, 0, 0, *LOC),
+    (22, 12, 0, 0, 0, *LOC),
+    (21, 14, 0, 0, 1, *LOC),
+    (36, -95, 0, 0, 0, *LOC),
+]
+
+
+def upload(link, items, cut=False, expected=M.MAV_MISSION_ACCEPTED):
+    link.mav.mission_count_send(1, 1, len(items))
+    while True:
+        msg = receive(link, ["MISSION_REQUEST", "MISSION_REQUEST_INT", "MISSION_ACK"])
+        if msg.get_type() == "MISSION_ACK":
+            if msg.type != expected or cut:
+                raise RuntimeError(msg)
+            return
+        cmd, *fields = items[msg.seq]
+        frame = M.MAV_FRAME_MISSION if cmd in (42702, 42703, 1000) else M.MAV_FRAME_GLOBAL_RELATIVE_ALT
+        link.mav.mission_item_int_send(1, 1, msg.seq, frame, cmd, 0, 1, *fields)
+        if cut and msg.seq == len(items) - 1:
+            return
+
+
+def check(link, items):
+    link.mav.mission_request_list_send(1, 1)
+    count = receive(link, "MISSION_COUNT").count
+    if count != len(items) and not (not items and count == 1):
+        raise RuntimeError("Expected %u items, got %u" % (len(items), count))
+    for seq in range(1, count):
+        link.mav.mission_request_int_send(1, 1, seq)
+        m = receive(link, "MISSION_ITEM_INT")
+        actual = (m.command, m.param1, m.param2, m.param3, m.param4, m.x, m.y, m.z)
+        if m.seq != seq or not all(a == b or (math.isnan(a) and math.isnan(b)) for a, b in zip(actual, items[seq])):
+            raise RuntimeError("Expected %s, got %s" % (items[seq], m))
+    link.mav.mission_ack_send(1, 1, 0)
+    print("Verified %u records" % count, flush=True)
+
+
+def exercise(old, new, sd_kb, instance):
+    boot = functools.partial(start_sitl, instance=instance)
+    with tempfile.TemporaryDirectory() as directory:
+        if sd_kb:
+            with boot(old, directory) as link:
+                link.mav.param_set_send(1, 1, b"BRD_SD_MISSION", sd_kb, M.MAV_PARAM_TYPE_REAL32)
+                ack = receive(link, "PARAM_VALUE")
+                if ack.param_id != "BRD_SD_MISSION" or ack.param_value != sd_kb:
+                    raise RuntimeError(ack)
+        with boot(new, directory) as link:
+            upload(link, PRECISE)
+            check(link, PRECISE)
+        with boot(old, directory) as link:
+            check(link, LEGACY)
+        with boot(new, directory) as link:
+            check(link, PRECISE)
+        edited = LEGACY.copy()
+        edited[1] = (16, 0, 0, 0, 0, LOC[0] + 1, *LOC[1:])
+        with boot(old, directory) as link:
+            upload(link, edited)
+        with boot(new, directory) as link:
+            check(link, edited)
+            upload(link, [HOME, (4501, 1, 0, 0, 0, *LOC)], expected=M.MAV_MISSION_INVALID_PARAM1)
+            upload(link, [HOME, (4501, 0, 0.5, 0, 0, *LOC)], expected=M.MAV_MISSION_INVALID_PARAM2)
+            check(link, edited)
+        gated = [*PRECISE, GATE]
+        with boot(new, directory, cut_after=2 if sd_kb else 7) as link:
+            upload(link, gated, cut=True)
+        with boot(new, directory) as link:
+            check(link, gated)
+        with boot(new, directory, cut_after=2 if sd_kb else 7) as link:
+            upload(link, PRECISE, cut=True)
+        with boot(new, directory) as link:
+            check(link, PRECISE)
+        with boot(old, directory) as link:
+            check(link, LEGACY)
+        with boot(new, directory) as link:
+            upload(link, gated)
+        with boot(old, directory) as link:
+            check(link, [])
+        with boot(new, directory) as link:
+            check(link, [])
+    print("Precision, whole-mission invalidation and gate downgrade checks passed")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("old", type=Path)
+    parser.add_argument("new", type=Path)
+    parser.add_argument("--storage", type=int, choices=(0, 64, 80), default=0)
+    parser.add_argument("--instance", type=int, default=78)
+    args = parser.parse_args()
+    exercise(args.old.resolve(), args.new.resolve(), args.storage, args.instance)
