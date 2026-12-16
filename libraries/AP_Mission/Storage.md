@@ -42,12 +42,13 @@ on boot or on an ordinary edit.
 
 ## Command extensions (SITL prototype)
 
-The original header and legacy record layouts remain readable by old firmware.
-The reader accepts version 1 (turns only), version 2 (single-block
-extensions) and version 3 (one or two blocks per item). Writers use
-version 2 whenever all extensions fit one block. Older prototypes use
-legacy values for the entire overlay if they do not recognise its version,
-including loiters in a mixed version 3 mission.
+Missions with a legacy equivalent retain the original header and records.
+The reader accepts overlay versions 1 through 4. Version 1 stored turns
+only. Writers select version 2 for loiters, 3 when a waypoint needs an
+extension and 4 when any of the additional commands below needs one.
+An older prototype that does not recognise the overlay version falls back
+to legacy values for the entire mission, including older command types.
+A mission with CONDITION_GATE uses a separate header policy described below.
 
 ### Optional location parameters
 
@@ -109,6 +110,32 @@ This includes an explicit zero radius. Accepted durations range from 0 to
 for its orbit and keeps the configured default for magnitudes up to one
 metre. Copter and Rover retain their hold behaviour.
 
+### Additional precision in version 4
+
+| Command | Fields preserved when legacy encoding loses precision | Extra bytes per affected item |
+| --- | --- | ---: |
+| NAV_SPLINE_WAYPOINT | Hold seconds | 10 |
+| NAV_LOITER_UNLIM, NAV_LOITER_TO_ALT | Radius magnitude, with direction in the base record | 10 |
+| NAV_ARC_WAYPOINT | Angle magnitude, with direction in the base record | 10 |
+| NAV_TAKEOFF, NAV_LAND | Minimum pitch or abort altitude | 10 |
+| NAV_SCRIPT_TIME | Command number, timeout and two floating-point arguments | 20 |
+| NAV_ATTITUDE_TIME | Duration, roll, pitch and yaw | 20 |
+| DO_GIMBAL_MANAGER_PITCHYAW | Pitch, yaw and both rates, including unset values | 20 |
+
+The shared footer costs 18 bytes only when at least one extension is
+present. Single magnitudes occupy the first float and reserve the second
+as zero. Copter times spline holds and attitude commands in milliseconds.
+Plane uses centidegrees for takeoff pitch and centimetres for abort altitude.
+Storage precision does not add support for a command to another vehicle.
+
+Script command numbers remain integers. Arguments in x and y must fit
+signed 16 bits. Downgrade rounds a positive timeout up to whole seconds
+so it cannot become unlimited. The two floating arguments fall back to
+half precision with saturation. A gimbal motion needs a complete valid
+angle or rate pair. Retract and neutral can omit both. The fallback uses
+an invalid pitch when truncating an angle would incorrectly select angle
+mode. Integer-only flags and device IDs remain in the base record.
+
 ### Location commands above 255
 
 The storage codec can encode a one-byte tag, a 16-bit command ID and all
@@ -119,11 +146,21 @@ the location flags marks this extension as required. A missing required
 entry causes a read failure. Existing 16-bit non-location records keep
 their original layout.
 
-Old firmware cannot interpret a new location command safely just because
-the record fits. The codec tests use CONDITION_GATE (4501). The mission
-upload parser still rejects it. Before enabling any such command, define
-vehicle behaviour and a downgrade policy for missions without a safe
-legacy equivalent.
+Plane SITL accepts CONDITION_GATE (4501) through staged MAVLink uploads.
+Geometry 0 tests whether the aircraft has passed a plane through the gate
+perpendicular to the active leg. Parameter 2 selects horizontal (0) or
+three-dimensional (1) projection and occupies a type-specific bit. No
+extension is needed. As with other conditions, this delays subsequent
+DO commands while navigation continues. A degenerate leg or unavailable
+altitude leaves the condition unsatisfied. Other vehicles and direct
+item writes reject this command.
+
+**Downgrade clears the entire gated mission on unmodified legacy firmware.**
+There is no faithful legacy substitute. Plane marks only missions containing
+a gate with header `0x010065AE`. Replacing the last gate through MAVLink
+or clearing the mission restores `0x65AE`. Remove gates before downgrading
+or retain an external copy for re-upload. An upgrade after a legacy clear
+cannot recover the discarded mission.
 
 ### Storage and integrity
 
@@ -132,7 +169,7 @@ When needed, the last 18 bytes hold a packed footer with four magic bytes
 two CRC32 values. The entry count counts blocks. Each 10-byte entry
 holds a 15-bit item index, a high continuation bit and eight payload bytes.
 Indices increase towards lower addresses, starting next to the footer.
-A waypoint stores parameters 1 and 3 first, followed by parameters 2 and
+Each two-block command stores parameters 1 and 3 first, followed by parameters 2 and
 4 in a continuation with the same index. The command ID determines the
 required block count. Missing, duplicate or misplaced blocks invalidate
 the overlay. A loiter costs 10 extra bytes and a precise waypoint costs
@@ -168,6 +205,14 @@ abrupt process exits at storage barriers, immediate kills before and after
 ACK, and reconstructed torn records. They check both fractional parameters
 and every non-home location after reboot.
 
+Run `Tools/autotest/mission_storage_commands.py OLD_PLANE NEW_PLANE`
+with MAVLink 2 enabled for mixed precision, legacy edits, interrupted
+gate installation and removal, and downgrade. Repeat with `--storage 64`
+and `--storage 80` for buffered and paged SD. The internal case also
+fills 655 slots with legacy-representable commands. The Plane
+`MissionConditionGate` and Copter `SplineHoldPrecision` autotests
+exercise the crossing and hold in flight.
+
 ### MAVLink mission replacement in SITL
 
 Full waypoint uploads and partial lists are staged in RAM. A partial list
@@ -177,10 +222,14 @@ mission intact. Staging and encoding can together require roughly twice
 the mission size or more. Allocation failure rejects the upload. The
 synchronous commit holds the mission semaphore. Latency, concurrent
 writers and hardware durability still need evaluation. Direct Lua writes,
-mission.dat uploads and CLEAR_ALL remain outside this transaction.
+mission.dat uploads and ordinary CLEAR_ALL remain outside this transaction.
+Clearing a gated mission uses the publisher to restore the legacy header.
 
-The normal header stays 0x65AE. Only byte two of the version word changes
-during publication. Zero means committed. Values 1 through 253 locate a
+Byte two of the version word holds the pending marker. When adding the
+first gate or removing the last, the publisher changes byte three while
+the pending marker remains set and flushes before clearing the marker.
+Recovery derives the target header from the reconstructed records.
+A zero pending marker means committed. Values 1 through 253 locate a
 redo journal in 64-byte units from the start of internal mission storage.
 255 selects `mission.stg.redo`. The marker is the commit point for these
 journalled updates. Recovery replays the new mission even if the sender
