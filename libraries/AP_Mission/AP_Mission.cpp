@@ -900,10 +900,37 @@ bool AP_Mission::get_item(uint16_t index, mavlink_mission_item_int_t& ret_packet
     return true;
 }
 
+// A command opts in only for optional fields with a free location bit.
+// In particular LOITER_TURNS owns both type-specific bits for scaling.
+// The third bit is only available on narrow IDs (wide IDs need it for p1).
+static constexpr uint8_t DEFAULT_PARAM4 = 1U << 0;
+static constexpr uint8_t DEFAULT_PARAM3 = 1U << 1;
+static constexpr uint8_t DEFAULT_PARAM2 = 1U << 2;
+#if AP_MISSION_EXTENSIONS_ENABLED
+static constexpr uint8_t LAND_ZERO_YAW = 1U << 1;
+#endif
+
+static uint8_t location_default_mask(uint16_t id)
+{
+    switch (id) {
+    case MAV_CMD_NAV_WAYPOINT:
+    case MAV_CMD_NAV_LOITER_UNLIM:
+    case MAV_CMD_NAV_LAND:
+    case MAV_CMD_NAV_TAKEOFF:
+    case MAV_CMD_NAV_VTOL_TAKEOFF:
+        return DEFAULT_PARAM4;
+    case MAV_CMD_NAV_VTOL_LAND:
+        return DEFAULT_PARAM3 | DEFAULT_PARAM4;
+    case MAV_CMD_NAV_ARC_WAYPOINT:
+        return DEFAULT_PARAM2 | DEFAULT_PARAM3 | DEFAULT_PARAM4;
+    default:
+        return 0;
+    }
+}
 
 struct PACKED Packed_Location_Option_Flags {
     uint8_t relative_alt : 1;           // 1 if altitude is relative to home
-    uint8_t unused1      : 1;           // reserved for required p1 in 16-bit location records
+    uint8_t extra        : 1;           // optional param2 for narrow IDs, required p1 for wide IDs
     uint8_t loiter_ccw   : 1;           // 0 if clockwise, 1 if counter clockwise
     uint8_t terrain_alt  : 1;           // this altitude is above terrain
     uint8_t origin_alt   : 1;           // this altitude is above ekf origin
@@ -1000,6 +1027,11 @@ bool AP_Mission::read_cmd_from_storage(uint16_t index, Mission_Command& cmd) con
         cmd.content.location.lat = packed_content.location.lat;
         cmd.content.location.lng = packed_content.location.lng;
 
+#if AP_MISSION_EXTENSIONS_ENABLED
+        if (!wide_location && packed_content.location.flags.extra && (location_default_mask(cmd.id) & DEFAULT_PARAM2)) {
+            cmd.type_specific_bits |= DEFAULT_PARAM2;
+        }
+#endif
         if (packed_content.location.flags.type_specific_bit_0) {
             cmd.type_specific_bits |= 1U << 0;
         }
@@ -1077,6 +1109,9 @@ AP_Mission_Storage::Record AP_Mission::pack_record(const Mission_Command &cmd)
         packed.location.flags.terrain_alt = cmd.content.location.terrain_alt;
         packed.location.flags.origin_alt = cmd.content.location.origin_alt;
         packed.location.flags.loiter_xtrack = cmd.content.location.loiter_xtrack;
+#if AP_MISSION_EXTENSIONS_ENABLED
+        packed.location.flags.extra = (cmd.type_specific_bits & location_default_mask(cmd.id) & DEFAULT_PARAM2) != 0;
+#endif
         packed.location.flags.type_specific_bit_0 = (cmd.type_specific_bits & (1U<<0)) >> 0;
         packed.location.flags.type_specific_bit_1 = (cmd.type_specific_bits & (1U<<1)) >> 1;
         packed.location.alt = cmd.content.location.alt;
@@ -1156,48 +1191,17 @@ void AP_Mission::write_home_to_storage()
 
 MAV_MISSION_RESULT AP_Mission::sanity_check_params(const mavlink_mission_item_int_t& packet)
 {
-    uint8_t nan_mask;
-    switch (packet.command) {
-    case MAV_CMD_NAV_WAYPOINT:
-        nan_mask = ~(1 << 3); // param 4 can be nan
-        break;
-    case MAV_CMD_NAV_LOITER_UNLIM:
-        nan_mask = ~(1 << 3); // param 4 can be nan
-        break;
-    case MAV_CMD_NAV_LAND:
-        nan_mask = ~(1 << 3); // param 4 can be nan
-        break;
-    case MAV_CMD_NAV_TAKEOFF:
-        nan_mask = ~(1 << 3); // param 4 can be nan
-        break;
-    case MAV_CMD_NAV_ARC_WAYPOINT:
-        nan_mask = ~((1 << 1) | (1 << 2) | (1 << 3)); // param 2,3 & 4 can be nan
-        break;
-    case MAV_CMD_NAV_VTOL_TAKEOFF:
-        nan_mask = ~(1 << 3); // param 4 can be nan
-        break;
-    case MAV_CMD_NAV_VTOL_LAND:
-        nan_mask = ~((1 << 2) | (1 << 3)); // param 3 and 4 can be nan
-        break;
-    default:
-        nan_mask = 0xff;
-        break;
-    }
-
-    if (((nan_mask & (1 << 0)) && isnan(packet.param1)) ||
-        isinf(packet.param1)) {
+    const uint8_t allowed = location_default_mask(packet.command);
+    if (!isfinite(packet.param1)) {
         return MAV_MISSION_INVALID_PARAM1;
     }
-    if (((nan_mask & (1 << 1)) && isnan(packet.param2)) ||
-        isinf(packet.param2)) {
+    if ((!(allowed & DEFAULT_PARAM2) && isnan(packet.param2)) || isinf(packet.param2)) {
         return MAV_MISSION_INVALID_PARAM2;
     }
-    if (((nan_mask & (1 << 2)) && isnan(packet.param3)) ||
-        isinf(packet.param3)) {
+    if ((!(allowed & DEFAULT_PARAM3) && isnan(packet.param3)) || isinf(packet.param3)) {
         return MAV_MISSION_INVALID_PARAM3;
     }
-    if (((nan_mask & (1 << 3)) && isnan(packet.param4)) ||
-        isinf(packet.param4)) {
+    if ((!(allowed & DEFAULT_PARAM4) && isnan(packet.param4)) || isinf(packet.param4)) {
         return MAV_MISSION_INVALID_PARAM4;
     }
     return MAV_MISSION_ACCEPTED;
@@ -1292,9 +1296,6 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
         // NaN requests the vehicle yaw default. Preserve it without a tail
         // allocation even in a full mission of otherwise legacy waypoints.
         const bool default_yaw = isnan(packet.param4);
-        if (default_yaw) {
-            cmd.type_specific_bits |= 1U;
-        }
         AP_Mission_Storage::Extension legacy {};
 #if APM_BUILD_TYPE(APM_BUILD_ArduPlane)
         // Plane implements a distance beyond the waypoint, not a signed orbit.
@@ -1423,6 +1424,12 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
 
     case MAV_CMD_NAV_LAND:                              // MAV ID: 21
         cmd.p1 = packet.param1;                         // abort target altitude(m)  (plane only)
+#if AP_MISSION_EXTENSIONS_ENABLED
+        // Without this bit legacy LAND always decodes a non-negative yaw as +1.
+        if (is_zero(packet.param4)) {
+            cmd.type_specific_bits |= LAND_ZERO_YAW;
+        }
+#endif
         if (!isnan(packet.param4)) {
             cmd.content.location.loiter_ccw = is_negative(packet.param4); // yaw direction, (plane deepstall only)
         }
@@ -1773,6 +1780,12 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
 
     // copy location from mavlink to command
     if (stored_in_location(cmd.id)) {
+#if AP_MISSION_EXTENSIONS_ENABLED
+        const uint8_t defaults = (isnan(packet.param2) ? DEFAULT_PARAM2 : 0) |
+                                 (isnan(packet.param3) ? DEFAULT_PARAM3 : 0) |
+                                 (isnan(packet.param4) ? DEFAULT_PARAM4 : 0);
+        cmd.type_specific_bits |= defaults & location_default_mask(cmd.id);
+#endif
 
         // sanity check location
         if (!check_lat(packet.x)) {
@@ -1948,8 +1961,6 @@ bool AP_Mission::mission_cmd_to_mavlink_int(const AP_Mission::Mission_Command& c
             packet.param2 = cmd.extension.param2;
             packet.param3 = cmd.extension.param3;
             packet.param4 = cmd.extension.param4;
-        } else if (cmd.type_specific_bits & 1U) {
-            packet.param4 = NAN;
         }
 #endif
         break;
@@ -1987,6 +1998,11 @@ bool AP_Mission::mission_cmd_to_mavlink_int(const AP_Mission::Mission_Command& c
     case MAV_CMD_NAV_LAND:                              // MAV ID: 21
         packet.param1 = cmd.p1;                        // abort target altitude(m)  (plane only)
         packet.param4 = cmd.content.location.loiter_ccw ? -1 : 1; // yaw direction, (plane deepstall only)
+#if AP_MISSION_EXTENSIONS_ENABLED
+        if (cmd.type_specific_bits & LAND_ZERO_YAW) {
+            packet.param4 = 0;
+        }
+#endif
         break;
 
     case MAV_CMD_NAV_TAKEOFF:                           // MAV ID: 22
@@ -2325,6 +2341,18 @@ bool AP_Mission::mission_cmd_to_mavlink_int(const AP_Mission::Mission_Command& c
 
     // copy location from mavlink to command
     if (stored_in_location(cmd.id)) {
+#if AP_MISSION_EXTENSIONS_ENABLED
+        const uint8_t defaults = cmd.type_specific_bits & location_default_mask(cmd.id);
+        if (defaults & DEFAULT_PARAM2) {
+            packet.param2 = NAN;
+        }
+        if (defaults & DEFAULT_PARAM3) {
+            packet.param3 = NAN;
+        }
+        if (defaults & DEFAULT_PARAM4) {
+            packet.param4 = NAN;
+        }
+#endif
         packet.x = cmd.content.location.lat;
         packet.y = cmd.content.location.lng;
 
