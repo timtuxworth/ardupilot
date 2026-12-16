@@ -7481,6 +7481,32 @@ return update()
 
         self.progress("Mission OK")
 
+    def MAV_CMD_NAV_LOITER_TIME(self):
+        """Fly a timed orbit at the uploaded radius instead of WP_LOITER_RAD"""
+        self.set_parameter("WP_LOITER_RAD", 65)
+        centre = self.offset_location_ne(self.home_position_as_location(), 450, 100)
+        items = self.create_simple_relhome_mission([
+            (mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 100),
+            (mavutil.mavlink.MAV_CMD_NAV_LOITER_TIME, 450, 100, 100, {"p1": 60.75}),
+            (mavutil.mavlink.MAV_CMD_NAV_RETURN_TO_LAUNCH, 0, 0, 0),
+        ])
+        items[2].param3 = -155.5
+        self.upload_using_mission_protocol(mavutil.mavlink.MAV_MISSION_TYPE_MISSION, items)
+        self.reboot_sitl()
+        saved = self.download_using_mission_protocol(mavutil.mavlink.MAV_MISSION_TYPE_MISSION)[2]
+        if saved.param1 != 60.75 or saved.param3 != -155.5:
+            raise NotAchievedException("Timed orbit lost precision: %s" % saved)
+        self.change_mode("AUTO")
+        self.wait_ready_to_arm()
+        self.arm_vehicle()
+        self.wait_current_waypoint(2)
+        start = self.get_sim_time()
+        self.wait_circling_point_with_radius(centre, 155.5, epsilon=20, timeout=90)
+        self.wait_current_waypoint(3, timeout=120)
+        if self.get_sim_time() - start < 60.75:
+            raise NotAchievedException("Timed orbit ended early")
+        self.fly_home_land_and_disarm(timeout=180)
+
     def MAV_CMD_NAV_LOITER_TURNS(self, target_system=1, target_component=1):
         '''test MAV_CMD_NAV_LOITER_TURNS mission item'''
         alt = 100
@@ -16954,6 +16980,7 @@ return update, 200
             self.FRSkyD,
             self.DEVO,
             self.loiter_inside_circle,
+            self.MAV_CMD_NAV_LOITER_TIME,
             self.MAV_CMD_NAV_LOITER_TURNS,
             self.WatchdogHome,
             self.Soaring,
