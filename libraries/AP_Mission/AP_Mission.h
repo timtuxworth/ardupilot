@@ -55,6 +55,8 @@
 #define AP_MISSION_SDCARD_FILENAME "mission.stg"
 #endif
 
+#include "AP_Mission_Storage.h"
+
 union PackedContent;
 
 /// @class    AP_Mission
@@ -444,17 +446,94 @@ public:
         bool operator ==(const Mission_Command &b) const { return (memcmp(this, &b, sizeof(Mission_Command)) == 0); }
         bool operator !=(const Mission_Command &b) const { return !operator==(b); }
 
-        /*
-          return the number of turns for a LOITER_TURNS command
-          this has special handling for loiter turns from cmd.p1 and type_specific_bits
-         */
-        float get_loiter_turns(void) const {
-            float turns = LOWBYTE(p1);
-            if (type_specific_bits & (1U<<1)) {
-                // special storage handling allows for fractional turns
-                turns *= (1.0/256.0);
+#if AP_MISSION_EXTENSIONS_ENABLED
+        bool has_extension;
+        AP_Mission_Storage::Extension extension;
+#endif
+
+        float waypoint_acceptance_m() const {
+#if AP_MISSION_EXTENSIONS_ENABLED
+            if (has_extension) {
+                return extension.param2;
             }
-            return turns;
+#endif
+            return LOWBYTE(p1);
+        }
+
+        float waypoint_passby_m() const {
+#if AP_MISSION_EXTENSIONS_ENABLED
+            if (has_extension) {
+                return MAX(0.0f, extension.param3);
+            }
+#endif
+            return HIGHBYTE(p1);
+        }
+
+        // Single scalar codecs store a magnitude in p1 and keep direction
+        // in the legacy location flags.
+        float precise_p1() const {
+#if AP_MISSION_EXTENSIONS_ENABLED
+            if (has_extension) {
+                return extension.param1;
+            }
+#endif
+            return p1;
+        }
+
+        // Access the four floating-point MAVLink parameters without
+        // changing packed command layouts used by legacy firmware.
+        float precise_param(uint8_t number, float legacy) const {
+#if AP_MISSION_EXTENSIONS_ENABLED
+            if (has_extension) {
+                switch (number) {
+                case 1:
+                    return extension.param1;
+                case 2:
+                    return extension.param2;
+                case 3:
+                    return extension.param3;
+                case 4:
+                    return extension.param4;
+                }
+            }
+#endif
+            return legacy;
+        }
+
+        float get_loiter_turns() const {
+#if AP_MISSION_EXTENSIONS_ENABLED
+            if (has_extension) {
+                return extension.param1;
+            }
+#endif
+            return LOWBYTE(p1) * ((type_specific_bits & 2U) ? 1.0f / 256 : 1.0f);
+        }
+
+        float get_loiter_time_s() const {
+#if AP_MISSION_EXTENSIONS_ENABLED
+            if (has_extension) {
+                return extension.param1;
+            }
+#endif
+            return p1;
+        }
+
+        uint32_t get_loiter_time_ms() const {
+            const float seconds = get_loiter_time_s();
+            const uint32_t whole = uint32_t(seconds);
+            return whole * 1000U + uint32_t(roundf((seconds - whole) * 1000.0f));
+        }
+
+        float get_loiter_radius_m() const {
+#if AP_MISSION_EXTENSIONS_ENABLED
+            if (has_extension) {
+                return fabsf(extension.param3);
+            }
+#endif
+            if (id == MAV_CMD_NAV_LOITER_TIME) {
+                return 0; // use configured radius for old records
+            }
+            return HIGHBYTE(p1) * ((id == MAV_CMD_NAV_LOITER_TURNS && (type_specific_bits & 1U)) ? 10 : 1);
         }
 
         /*
@@ -463,7 +542,7 @@ public:
          */
         float get_arc_angle_rad(void) const {
             const float sign = (content.location.loiter_ccw == 0) ? 1.0f : -1.0f;
-            return radians(float(p1) * sign);
+            return radians(precise_p1() * sign);
         }
     };
 
@@ -531,6 +610,14 @@ public:
     {
         return _cmd_total;
     }
+
+#if AP_MISSION_ATOMIC_UPLOAD
+    bool begin_upload(uint16_t count, bool partial);
+    bool stage_cmd(const Mission_Command &cmd);
+    bool commit_upload();
+    void cancel_upload();
+    uint16_t upload_count() const { return upload_size; }
+#endif
 
     /// num_commands_max - returns maximum number of commands that can be stored
     uint16_t num_commands_max() const {
@@ -832,7 +919,13 @@ public:
 private:
     static AP_Mission *_singleton;
 
-    static StorageAccess _storage;
+    static AP_Mission_Storage _storage;
+    static AP_Mission_Storage::Record pack_record(const Mission_Command &cmd);
+#if AP_MISSION_ATOMIC_UPLOAD
+    AP_Mission_Storage::Item *upload;
+    uint16_t upload_size;
+    uint16_t upload_limit;
+#endif
 
     static bool stored_in_location(uint16_t id);
 
@@ -928,8 +1021,7 @@ private:
     void increment_jump_times_run(Mission_Command& cmd, jump_tracking_array_t &jump_state);
 
     /// check_eeprom_version - checks version of missions stored in eeprom matches this library
-    /// command list will be cleared if they do not match
-    void check_eeprom_version();
+    bool check_eeprom_version();
 
     // check if command is a landing type command.  Asside the obvious, MAV_CMD_DO_PARACHUTE is considered a type of landing
     bool is_landing_type_cmd(uint16_t id) const;

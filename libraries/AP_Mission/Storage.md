@@ -1,0 +1,302 @@
+# Mission storage prototype
+
+## Acceptance criterion for internal storage
+
+**Legacy-representable missions must incur zero additional persistent storage overhead.**
+
+For every mission that the legacy format can represent exactly, the new
+implementation must be able to store the same commands in the same order
+using at most `4 + 15 × N` bytes, where N includes the home record. Count
+all mandatory headers, indexes, checksums, alignment, reserved space and
+allocation overhead. The bound applies per mission, including short missions
+and the worst case, regardless of the average savings across a test corpus.
+Measure firmware size and RAM separately.
+
+An existing valid mission must survive a firmware upgrade without a rewrite
+or re-upload. Preserve its stored values, including values already quantised
+by older firmware. Precision discarded during an earlier upload cannot be
+recovered. Keep the legacy writer available for new missions that fit the
+legacy representation. An edit history must not leave persistent overhead
+that reduces achievable legacy capacity.
+
+## Compatibility across firmware changes
+
+Legacy firmware locates record i at byte offset `4 + 15 × i`. Packing
+consecutive records 14 bytes apart breaks that contract. Keeping one byte
+of padding preserves the stride but saves no space, and the field layout
+must still match. Never label an incompatible layout with the legacy
+`0x65AE` header. A distinct version prevents old readers from interpreting
+the wrong bytes, but existing firmware clears an unrecognised mission.
+
+For two-way compatibility, keep the original header, home location, record
+layout and stride for every legacy-representable mission, including after
+editing it. Test by uploading on old firmware, booting and editing on new
+firmware, then booting old firmware and downloading the edited mission.
+Also test an upgrade and downgrade with no edits. Compare non-home records
+and the count, allowing home to be refreshed normally.
+
+Any future compact format or extension requiring different interpretation
+needs a separate compatibility decision. A reader for legacy data only
+solves the upgrade direction. Do not automatically convert a legacy mission
+on boot or on an ordinary edit.
+
+## Command extensions (SITL prototype)
+
+Missions with a legacy equivalent retain the original header and records.
+The reader accepts overlay versions 1 through 4. Version 1 stored turns
+only. Writers select version 2 for loiters, 3 when a waypoint needs an
+extension and 4 when any of the additional commands below needs one.
+An older prototype that does not recognise the overlay version falls back
+to legacy values for the entire mission, including older command types.
+A mission with CONDITION_GATE uses a separate header policy described below.
+
+### Optional location parameters
+
+The command-specific mask in `location_default_mask()` controls both NaN
+acceptance and storage. For opted-in commands, type-specific bits 0 and 1
+encode default parameters 4 and 3 respectively. Packed location bit 1 can
+also encode default parameter 2 on narrow IDs. It remains dedicated to
+required p1 on wide IDs. Never opt in a field that already owns its bit.
+
+WAYPOINT, LOITER_UNLIM, LAND, TAKEOFF and VTOL_TAKEOFF use the parameter 4
+flag. VTOL_LAND also uses parameter 3. ARC_WAYPOINT uses all three flags.
+LAND uses its second type-specific bit for explicit yaw zero, retaining
+the old direction encoding on unmarked records. LOITER_TURNS keeps both
+scaling flags. These defaults need no overlay and do not change which
+parameters the vehicle executes.
+
+### NAV_WAYPOINT
+
+Plane stores its legacy integer acceptance and pass-by distances in the
+low and high bytes of p1. Each is capped at 255 metres. Other vehicles
+keep whole seconds of hold time. A waypoint with only these exact values
+uses 15 bytes. Yaw zero takes no extra space. Default yaw (NaN) uses
+type-specific bit 0 in the location flags. Older readers report both as
+zero. A surviving default-yaw bit remains meaningful even after another
+item changes and invalidates the overlay.
+
+If any other parameter would change, preserve four float32 values in two
+blocks. Plane uses the full acceptance and positive pass-by distances.
+Negative pass radii round-trip but request no Plane pass-by offset. They
+do not implement a counter-clockwise orbit. Copter, Rover and Sub time
+waypoint holds in milliseconds. Rover retains the legacy no-hold behaviour
+for p1 above INT16_MAX. Otherwise unsupported fields, including yaw, are
+retained for download only. The prototype accepts finite hold and
+acceptance values from 0 to 65,535, finite signed pass distances up to
+65,535 metres in magnitude, and finite or default yaw.
+
+Run `mission_storage_stress.py NEW_PLANE --waypoints-only --legacy OLD_PLANE`
+from Tools/autotest with MAVLink 2 enabled. Add `--previous V2_PLANE` to
+exercise mixed overlays. Repeat with `--flash-only` to use emulated flash.
+The tests fill all 655 slots including home, reject overflow and verify
+reversion from extended to legacy storage. The file-backed internal test
+also compares the header and every non-home record against old firmware.
+
+### LOITER_TURNS
+
+The legacy turn count, scaled radius, direction and exit flags are written
+as before. If the decoded turn count and radius match the uploaded floats
+exactly, that item requires no extension. The prototype accepts finite
+turn counts from 0 through 255 and signed radii up to 65,535 metres in
+magnitude. Existing vehicle limits and default radius behaviour still apply.
+
+### LOITER_TIME
+
+The base holds whole seconds and direction. Legacy firmware reports a
+radius of +1 or -1. Version 2 retains fractional seconds and the signed
+radius as MAVLink floats whenever the legacy round trip would change them.
+This includes an explicit zero radius. Accepted durations range from 0 to
+65,535 seconds. Vehicle timers round to milliseconds. Plane uses the radius
+for its orbit and keeps the configured default for magnitudes up to one
+metre. Copter and Rover retain their hold behaviour.
+
+### Additional precision in version 4
+
+| Command | Fields preserved when legacy encoding loses precision | Extra bytes per affected item |
+| --- | --- | ---: |
+| NAV_SPLINE_WAYPOINT | Hold seconds | 10 |
+| NAV_LOITER_UNLIM, NAV_LOITER_TO_ALT | Radius magnitude, with direction in the base record | 10 |
+| NAV_ARC_WAYPOINT | Angle magnitude, with direction in the base record | 10 |
+| NAV_TAKEOFF, NAV_LAND | Minimum pitch or abort altitude | 10 |
+| NAV_SCRIPT_TIME | Command number, timeout and two floating-point arguments | 20 |
+| NAV_ATTITUDE_TIME | Duration, roll, pitch and yaw | 20 |
+| DO_GIMBAL_MANAGER_PITCHYAW | Pitch, yaw and both rates, including unset values | 20 |
+
+The shared footer costs 18 bytes only when at least one extension is
+present. Single magnitudes occupy the first float and reserve the second
+as zero. Copter times spline holds and attitude commands in milliseconds.
+Plane uses centidegrees for takeoff pitch and centimetres for abort altitude.
+Storage precision does not add support for a command to another vehicle.
+
+Script command numbers remain integers. Arguments in x and y must fit
+signed 16 bits. Downgrade rounds a positive timeout up to whole seconds
+so it cannot become unlimited. The two floating arguments fall back to
+half precision with saturation. A gimbal motion needs a complete valid
+angle or rate pair. Retract and neutral can omit both. The fallback uses
+an invalid pitch when truncating an angle would incorrectly select angle
+mode. Integer-only flags and device IDs remain in the base record.
+
+### Location commands above 255
+
+The storage codec can encode a one-byte tag, a 16-bit command ID and all
+12 packed location bytes in a single record. No extension is needed for
+zero p1. A nonzero p1 uses the first extension float (all uint16 values
+are exactly representable), with the second reserved as zero. Bit 1 of
+the location flags marks this extension as required. A missing required
+entry causes a read failure. Existing 16-bit non-location records keep
+their original layout.
+
+Plane SITL accepts CONDITION_GATE (4501) through staged MAVLink uploads.
+Geometry 0 tests whether the aircraft has passed a plane through the gate
+perpendicular to the active leg. Parameter 2 selects horizontal (0) or
+three-dimensional (1) projection and occupies a type-specific bit. No
+extension is needed. As with other conditions, this delays subsequent
+DO commands while navigation continues. A degenerate leg or unavailable
+altitude leaves the condition unsatisfied. Other vehicles and direct
+item writes reject this command.
+
+**Downgrade clears the entire gated mission on unmodified legacy firmware.**
+There is no faithful legacy substitute. Plane marks only missions containing
+a gate with header `0x010065AE`. Replacing the last gate through MAVLink
+or clearing the mission restores `0x65AE`. Remove gates before downgrading
+or retain an external copy for re-upload. An upgrade after a legacy clear
+cannot recover the discarded mission.
+
+### Storage and integrity
+
+When needed, the last 18 bytes hold a packed footer with four magic bytes
+(`LTR1`), a 16-bit format version, 16-bit mission and entry counts, and
+two CRC32 values. The entry count counts blocks. Each 10-byte entry
+holds a 15-bit item index, a high continuation bit and eight payload bytes.
+Indices increase towards lower addresses, starting next to the footer.
+Each two-block command stores parameters 1 and 3 first, followed by parameters 2 and
+4 in a continuation with the same index. The command ID determines the
+required block count. Missing, duplicate or misplaced blocks invalidate
+the overlay. A loiter costs 10 extra bytes and a precise waypoint costs
+20, plus a shared 18-byte footer. Plane SITL fits 654 records with one
+extended loiter or 653 with one extended waypoint, including home.
+
+The first CRC covers active legacy records in mission order excluding home,
+then the count including home. The second covers entries in index order
+and the footer up to its last CRC. Both use ArduPilot crc_crc32 with seed
+zero. Startup ignores malformed or corrupt extensions. An observed change
+to the legacy mission invalidates all extensions, including those for
+unchanged commands. A verified stale footer outside the active records
+is retired so undoing the edit later cannot reactivate it.
+
+An identical rewrite by legacy firmware is indistinguishable from no edit.
+For example, uploading 1 turn at -370 m on old firmware can leave a prior
+1.5 turns at -375.5 m active on upgrade. CRCs detect changed bytes, not
+user intent. Keep the same storage backend and size across versions. An
+extension is located relative to the end of that area. Changing its size
+can orphan the extension. Direct item writes still lack crash recovery.
+
+Run `Tools/autotest/mission_storage_compat.py OLD_PLANE NEW_PLANE` with
+MAVLink 2 enabled. The test launches each executable on SITL instance 71
+in the same temporary directory for each backend. It tests internal and
+64 KiB SD storage, including the identical-rewrite limitation. The SD case
+also flips a bit in an extension and verifies legacy recovery.
+
+Supply `--previous TURNS_ONLY_PLANE` to also exercise a version 1 overlay.
+Run `Tools/autotest/mission_storage_stress.py NEW_PLANE --steps 150 --legacy OLD_PLANE`
+with MAVLink 2 enabled. Add a separate run with `--flash-only` for the SITL
+flash emulator. The default instance is 72. The tests use temporary files,
+abrupt process exits at storage barriers, immediate kills before and after
+ACK, and reconstructed torn records. They check both fractional parameters
+and every non-home location after reboot.
+
+Run `Tools/autotest/mission_storage_commands.py OLD_PLANE NEW_PLANE`
+with MAVLink 2 enabled for mixed precision, legacy edits, interrupted
+gate installation and removal, and downgrade. Repeat with `--storage 64`
+and `--storage 80` for buffered and paged SD. The internal case also
+fills 655 slots with legacy-representable commands. The Plane
+`MissionConditionGate` and Copter `SplineHoldPrecision` autotests
+exercise the crossing and hold in flight.
+
+### MAVLink mission replacement in SITL
+
+Full waypoint uploads and partial lists are staged in RAM. A partial list
+starts with the current records. Home remains independent. A timeout,
+restart, invalid command or insufficient extension space leaves the old
+mission intact. Staging and encoding can together require roughly twice
+the mission size or more. Allocation failure rejects the upload. The
+synchronous commit holds the mission semaphore. Latency, concurrent
+writers and hardware durability still need evaluation. Direct Lua writes,
+mission.dat uploads and ordinary CLEAR_ALL remain outside this transaction.
+Clearing a gated mission uses the publisher to restore the legacy header.
+
+Byte two of the version word holds the pending marker. When adding the
+first gate or removing the last, the publisher changes byte three while
+the pending marker remains set and flushes before clearing the marker.
+Recovery derives the target header from the reconstructed records.
+A zero pending marker means committed. Values 1 through 253 locate a
+redo journal in 64-byte units from the start of internal mission storage.
+255 selects `mission.stg.redo`. The marker is the commit point for these
+journalled updates. Recovery replays the new mission even if the sender
+never saw an ACK. A missing or invalid journal leaves storage unavailable.
+Legacy firmware clears a pending mission on downgrade. Recover on new
+firmware first if the mission must survive.
+
+The 16-byte journal header stores the count, extension count, storage
+size, unchanged prefix and suffix lengths in bytes, and a CRC32 over the
+header fields and reconstructed target. The payload contains the changed
+record span and the new extension tail. The internal journal must fit
+outside both generations. When necessary it omits unchanged leading and
+trailing records. SD uses a full redo image. The writer flushes and checks
+the journal before persisting the marker, flushes records before saving
+MIS_TOTAL, then flushes the normal version before acknowledging. Replaying
+the same journal is safe if recovery itself is interrupted. Leftover
+journal data is ignored once the normal version is durable.
+
+**When internal storage cannot hold a journal, recovery may require a
+re-upload.** Marker 254 and a zero count are persisted before overwriting
+any records. A restart with this marker clears the count before restoring
+the normal version. This preserves legacy capacity and prevents a mixed
+mission from being used. Strict old-or-new recovery for arbitrary full
+missions requires additional durable space or rejecting the replacement.
+
+These guarantees assume ordered successful syncs, an intact storage
+mapping and a single-byte marker write. SITL tests do not establish
+physical flash erase behavior, filesystem directory durability, controller
+write ordering or safe main-loop timing. Hardware builds retain the
+existing upload path.
+
+## Evaluating 14-byte waypoints
+
+A two-byte slot header and a 12-byte packed location consume 14 bytes when
+the packed parameter word (`p1`) is zero. Adding a two-byte word costs 16
+bytes. Plane packs acceptance radius and pass-by distance into that word.
+Copter uses it for waypoint delay. A waypoint with no delay on Plane can
+therefore still require the larger encoding.
+
+For a mixture of these two record sizes, each 14-byte item saves one byte
+and each 16-byte item costs one extra byte. The savings must cover both
+the larger records and any extra metadata. A separate two-byte offset per
+14-byte item alone would bring its cost to 16 bytes.
+
+A compact format can meet the criterion as an **optional** alternative.
+Compute its complete footprint before committing to it. Retain the legacy
+layout whenever the alternative exceeds the bound or the size is unknown.
+Do not require a second complete copy in internal storage to keep using a
+legacy mission. The prototype currently uses the 15-byte layout.
+
+## Capacity example and verification
+
+Plane SITL has 9,842 bytes of mission storage. A four-byte header and 655
+records use 9,829 bytes, leaving 13 bytes. Record zero is home, leaving
+654 mission commands. A hypothetical 16-byte layout for those 654 commands
+would need 10,483 bytes including a 15-byte home and the same header.
+
+For an illustrative eight-byte precision extension, replacing a compact
+waypoint with a 15-byte loiter plus its extension costs nine bytes. At 655
+total records, at most 74 such loiters fit alongside 580 compact waypoints
+and home, assuming no extra metadata. This is a size estimate, not a
+supported encoding or a measured result.
+
+Verify the bound for each storage layout with empty, short, mixed and
+maximum-length missions. Include all-zero and all-nonzero waypoint parameter
+words, legacy loiters, 16-bit command IDs, and replacement followed by
+reversion to legacy values. Check the stored footprint, mission count and
+downloaded values after reboot. Verify that the first excess item is
+refused without corrupting the stored mission. Plane's
+`MissionInternalCapacity` test covers the basic waypoint capacity case.
