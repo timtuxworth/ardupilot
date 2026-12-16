@@ -19,6 +19,27 @@ recovered. Keep the legacy writer available for new missions that fit the
 legacy representation. An edit history must not leave persistent overhead
 that reduces achievable legacy capacity.
 
+## Compatibility across firmware changes
+
+Legacy firmware locates record i at byte offset `4 + 15 × i`. Packing
+consecutive records 14 bytes apart breaks that contract. Keeping one byte
+of padding preserves the stride but saves no space, and the field layout
+must still match. Never label an incompatible layout with the legacy
+`0x65AE` header. A distinct version prevents old readers from interpreting
+the wrong bytes, but existing firmware clears an unrecognised mission.
+
+For two-way compatibility, keep the original header, home location, record
+layout and stride for every legacy-representable mission, including after
+editing it. Test by uploading on old firmware, booting and editing on new
+firmware, then booting old firmware and downloading the edited mission.
+Also test an upgrade and downgrade with no edits. Compare non-home records
+and the count, allowing home to be refreshed normally.
+
+Any future compact format or extension requiring different interpretation
+needs a separate compatibility decision. A reader for legacy data only
+solves the upgrade direction. Do not automatically convert a legacy mission
+on boot or on an ordinary edit.
+
 ## Evaluating 14-byte waypoints
 
 A two-byte slot header and a 12-byte packed location consume 14 bytes when
