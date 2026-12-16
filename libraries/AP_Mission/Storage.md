@@ -43,10 +43,38 @@ on boot or on an ordinary edit.
 ## Command extensions (SITL prototype)
 
 The original header and legacy record layouts remain readable by old firmware.
-The updated reader accepts version 1 (turns only) and writes version 2 on
-extension changes. The command ID in the CRC-protected base selects the
-decoder. An unknown combination invalidates the overlay. Earlier prototypes
-will use legacy values for a version 2 overlay.
+The reader accepts version 1 (turns only), version 2 (single-block
+extensions) and version 3 (one or two blocks per item). Writers use
+version 2 whenever all extensions fit one block. Older prototypes use
+legacy values for the entire overlay if they do not recognise its version,
+including loiters in a mixed version 3 mission.
+
+### NAV_WAYPOINT
+
+Plane stores its legacy integer acceptance and pass-by distances in the
+low and high bytes of p1. Each is capped at 255 metres. Other vehicles
+keep whole seconds of hold time. A waypoint with only these exact values
+uses 15 bytes. Yaw zero takes no extra space. Default yaw (NaN) uses
+type-specific bit 0 in the location flags. Older readers report both as
+zero. A surviving default-yaw bit remains meaningful even after another
+item changes and invalidates the overlay.
+
+If any other parameter would change, preserve four float32 values in two
+blocks. Plane uses the full acceptance and positive pass-by distances.
+Negative pass radii round-trip but request no Plane pass-by offset. They
+do not implement a counter-clockwise orbit. Copter, Rover and Sub time
+waypoint holds in milliseconds. Rover retains the legacy no-hold behaviour
+for p1 above INT16_MAX. Otherwise unsupported fields, including yaw, are
+retained for download only. The prototype accepts finite hold and
+acceptance values from 0 to 65,535, finite signed pass distances up to
+65,535 metres in magnitude, and finite or default yaw.
+
+Run `mission_storage_stress.py NEW_PLANE --waypoints-only --legacy OLD_PLANE`
+from Tools/autotest with MAVLink 2 enabled. Add `--previous V2_PLANE` to
+exercise mixed overlays. Repeat with `--flash-only` to use emulated flash.
+The tests fill all 655 slots including home, reject overflow and verify
+reversion from extended to legacy storage. The file-backed internal test
+also compares the header and every non-home record against old firmware.
 
 ### LOITER_TURNS
 
@@ -86,11 +114,15 @@ legacy equivalent.
 
 When needed, the last 18 bytes hold a packed footer with four magic bytes
 (`LTR1`), a 16-bit format version, 16-bit mission and entry counts, and
-two CRC32 values. Each preceding 10-byte entry contains a 16-bit mission
-index and an eight-byte command payload. Entry zero lies immediately before the
-footer. Indices increase towards lower addresses. The first extended item
-costs 28 bytes, each additional item costs 10. On Plane SITL the first
-extension reduces capacity from 655 to 654 total records.
+two CRC32 values. The entry count counts blocks. Each 10-byte entry
+holds a 15-bit item index, a high continuation bit and eight payload bytes.
+Indices increase towards lower addresses, starting next to the footer.
+A waypoint stores parameters 1 and 3 first, followed by parameters 2 and
+4 in a continuation with the same index. The command ID determines the
+required block count. Missing, duplicate or misplaced blocks invalidate
+the overlay. A loiter costs 10 extra bytes and a precise waypoint costs
+20, plus a shared 18-byte footer. Plane SITL fits 654 records with one
+extended loiter or 653 with one extended waypoint, including home.
 
 The first CRC covers active legacy records in mission order excluding home,
 then the count including home. The second covers entries in index order
