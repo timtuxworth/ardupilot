@@ -64,9 +64,9 @@ bool AP_Mission_Storage::Extension::valid(uint16_t command, uint16_t version) co
                    isfinite(param2) && fabsf(param2) <= 180 && isfinite(param3) && fabsf(param3) <= 90 &&
                    isfinite(param4) && param4 >= -180 && param4 <= 360;
         case MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW:
-            return !isinf(param1) && !isinf(param2) && !isinf(param3) && !isinf(param4) &&
-                   ((isfinite(param1) && fabsf(param1) <= 90 && isfinite(param2) && fabsf(param2) <= 360) ||
-                    (isfinite(param3) && isfinite(param4)));
+            // Mode-only requests can omit both pairs. The mode flags
+            // live in the base record and are checked at upload.
+            return !isinf(param1) && !isinf(param2) && !isinf(param3) && !isinf(param4);
         case MAV_CMD_NAV_SPLINE_WAYPOINT:
         case MAV_CMD_NAV_LOITER_UNLIM:
         case MAV_CMD_NAV_LOITER_TO_ALT:
@@ -1569,7 +1569,7 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
 #if AP_MISSION_ATOMIC_UPLOAD && APM_BUILD_TYPE(APM_BUILD_ArduPlane)
     case MAV_CMD_CONDITION_GATE:
         // Geometry zero is the plane perpendicular to the active leg.
-        if (!is_zero(packet.param1)) {
+        if (fpclassify(packet.param1) != FP_ZERO) {
             return MAV_MISSION_INVALID_PARAM1;
         }
         if (packet.param2 < 0 || packet.param2 > 1 || packet.param2 > floorf(packet.param2)) {
@@ -1852,14 +1852,23 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
             const bool angles = isfinite(packet.param1) && isfinite(packet.param2) &&
                                 fabsf(packet.param1) <= 90 && fabsf(packet.param2) <= 360;
             const bool rates = isfinite(packet.param3) && isfinite(packet.param4);
-            if (!angles && !rates) {
+            if (packet.x < 0 || packet.x > UINT8_MAX) {
+                return MAV_MISSION_INVALID_PARAM5_X;
+            }
+            const bool mode_only = packet.x & (GIMBAL_MANAGER_FLAGS_RETRACT | GIMBAL_MANAGER_FLAGS_NEUTRAL);
+            if (!mode_only && !angles && !rates) {
                 return MAV_MISSION_INVALID;
             }
             // Out-of-range pitch selects legacy rate mode. Never cast NaN
             // or an unbounded rate directly to an integer.
             auto &g = cmd.content.gimbal_manager_pitchyaw;
-            g.pitch_angle_deg = angles ? int8_t(packet.param1) : 127;
-            g.yaw_angle_deg = angles ? int16_t(packet.param2) : 0;
+            // Preserve integer rate-mode sentinels verbatim. If truncation
+            // would accidentally select angle mode, force invalid pitch.
+            g.pitch_angle_deg = isfinite(packet.param1) ? int8_t(constrain_float(packet.param1, -128, 127)) : 127;
+            g.yaw_angle_deg = isfinite(packet.param2) ? int16_t(constrain_float(packet.param2, INT16_MIN, INT16_MAX)) : 0;
+            if (!angles && abs(int(g.pitch_angle_deg)) <= 90 && abs(int(g.yaw_angle_deg)) <= 360) {
+                g.pitch_angle_deg = 127;
+            }
             g.pitch_rate_degs = rates ? int8_t(constrain_float(packet.param3, -128, 127)) : 0;
             g.yaw_rate_degs = rates ? int8_t(constrain_float(packet.param4, -128, 127)) : 0;
         }
@@ -1946,7 +1955,11 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
             return MAV_MISSION_ERROR;
         }
         const AP_Mission_Storage::Extension legacy {base.param1, base.param3, base.param2, base.param4};
-        const AP_Mission_Storage::Extension input {packet.param1, packet.param3, packet.param2, packet.param4};
+        // Integer zero represents either sign of zero. Preserve every
+        // nonzero float, even when it is smaller than FLT_EPSILON.
+        const auto canonical = [](float v) { return fpclassify(v) == FP_ZERO ? 0.0f : v; };
+        const AP_Mission_Storage::Extension input {canonical(packet.param1), canonical(packet.param3),
+                                                   canonical(packet.param2), canonical(packet.param4)};
         if (memcmp(&legacy, &input, sizeof(input)) != 0) {
             cmd.extension = input;
             cmd.has_extension = true;
