@@ -52,7 +52,7 @@ const AP_Param::GroupInfo AP_Mission::var_info[] = {
 extern const AP_HAL::HAL& hal;
 
 // storage object
-StorageAccess AP_Mission::_storage(StorageManager::StorageMission);
+AP_Mission_Storage AP_Mission::_storage;
 
 HAL_Semaphore AP_Mission::_rsem;
 
@@ -78,10 +78,7 @@ void AP_Mission::init()
     }
 #endif
 
-    // work out maximum index for our storage size
-    if (_storage.size() >= AP_MISSION_EEPROM_COMMAND_SIZE+4) {
-        _commands_max = (_storage.size()-4U) / AP_MISSION_EEPROM_COMMAND_SIZE;
-    }
+    _commands_max = _storage.capacity();
     if (_cmd_total.get() > _commands_max) {
         // wipe mission if storage not available, but don't save. This allows sdcard error to be fixed and reboot
         _cmd_total.set(0);
@@ -935,23 +932,18 @@ bool AP_Mission::read_cmd_from_storage(uint16_t index, Mission_Command& cmd) con
     // ensure all bytes of cmd are zeroed
     cmd = {};
 
-    // Find out proper location in memory by using the start_byte position + the index
-    // we can load a command, we don't process it yet
-    // read WP position
-    const uint16_t pos_in_storage = 4 + (index * AP_MISSION_EEPROM_COMMAND_SIZE);
-
+    AP_Mission_Storage::Record record;
+    if (!_storage.read(index, record)) {
+        return false;
+    }
     PackedContent packed_content {};
-
-    const uint8_t b1 = _storage.read_byte(pos_in_storage);
-    if (b1 == 0 || b1 == 1) {
-        cmd.id = _storage.read_uint16(pos_in_storage+1);
-        cmd.p1 = _storage.read_uint16(pos_in_storage+3);
-        _storage.read_block(packed_content.bytes, pos_in_storage+5, 10);
-        format_conversion(b1, cmd, packed_content);
+    cmd.id = record.id();
+    cmd.p1 = record.p1();
+    if (record.extended()) {
+        memcpy(packed_content.bytes, record.bytes + 5, 10);
+        format_conversion(record.bytes[0], cmd, packed_content);
     } else {
-        cmd.id = b1;
-        cmd.p1 = _storage.read_uint16(pos_in_storage+1);
-        _storage.read_block(packed_content.bytes, pos_in_storage+3, 12);
+        memcpy(packed_content.bytes, record.bytes + 3, 12);
     }
 
     if (stored_in_location(cmd.id)) {
@@ -1063,28 +1055,10 @@ bool AP_Mission::write_cmd_to_storage(uint16_t index, const Mission_Command& cmd
         memcpy(packed.bytes, &cmd.content, 12);
     }
 
-    // calculate where in storage the command should be placed
-    uint16_t pos_in_storage = 4 + (index * AP_MISSION_EEPROM_COMMAND_SIZE);
-
-    if (cmd.id < 256) {
-        // for commands below 256 we store up to 12 bytes
-        _storage.write_byte(pos_in_storage, cmd.id);
-        _storage.write_uint16(pos_in_storage+1, cmd.p1);
-        _storage.write_block(pos_in_storage+3, packed.bytes, 12);
-    } else {
-        // if the command ID is above 256 we store a tag byte followed
-        // by the 16 bit command ID. The tag byte is 1 for commands
-        // where we have changed the storage format (see
-        // format_conversion), 0 otherwise
-        uint8_t tag_byte = 0;
-        if (cmd.id == MAV_CMD_NAV_SCRIPT_TIME ||
-            cmd.id == MAV_CMD_VIDEO_START_CAPTURE || cmd.id == MAV_CMD_VIDEO_STOP_CAPTURE) {
-            tag_byte = 1;
-        }
-        _storage.write_byte(pos_in_storage, tag_byte);
-        _storage.write_uint16(pos_in_storage+1, cmd.id);
-        _storage.write_uint16(pos_in_storage+3, cmd.p1);
-        _storage.write_block(pos_in_storage+5, packed.bytes, 10);
+    AP_Mission_Storage::Record record;
+    record.pack(cmd.id, cmd.p1, packed.bytes);
+    if (!_storage.write(index, record)) {
+        return false;
     }
 
     // remember when the mission last changed
@@ -1104,7 +1078,9 @@ void AP_Mission::write_home_to_storage()
     Mission_Command home_cmd = {};
     home_cmd.id = MAV_CMD_NAV_WAYPOINT;
     home_cmd.content.location = AP::ahrs().get_home();
-    write_cmd_to_storage(0,home_cmd);
+    if (!write_cmd_to_storage(0, home_cmd)) {
+        return;
+    }
 
     // Make sure command total reflects that home has been added
     if (_cmd_total < 1) {
@@ -2631,12 +2607,12 @@ void AP_Mission::increment_jump_times_run(Mission_Command& cmd, jump_tracking_ar
 // command list will be cleared if they do not match
 void AP_Mission::check_eeprom_version()
 {
-    uint32_t eeprom_version = _storage.read_uint32(0);
+    uint32_t eeprom_version = _storage.version();
 
     // if eeprom version does not match, clear the command list and update the eeprom version
     if (eeprom_version != AP_MISSION_EEPROM_VERSION) {
         if (clear()) {
-            _storage.write_uint32(0, AP_MISSION_EEPROM_VERSION);
+            _storage.set_version(AP_MISSION_EEPROM_VERSION);
         }
     }
 }
@@ -3252,18 +3228,9 @@ const char *AP_Mission::Mission_Command::type() const
  */
 uint16_t AP_Mission::get_command_id(uint16_t index) const
 {
-    const uint16_t pos_in_storage = 4 + (index * AP_MISSION_EEPROM_COMMAND_SIZE);
-    uint8_t b[3] {};
-    if (!_storage.read_block(b, pos_in_storage, sizeof(b))) {
-        return 0U;
-    }
-    uint16_t id = 0;
-    if (b[0] == 0 || b[0] == 1) {
-        memcpy((void*)&id, (void*)&b[1], 2);
-    } else {
-        id = b[0];
-    }
-    return id;
+    WITH_SEMAPHORE(_rsem);
+    AP_Mission_Storage::Record record;
+    return _storage.read(index, record) ? record.id() : 0;
 }
 
 /*
