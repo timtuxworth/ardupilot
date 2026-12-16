@@ -3,6 +3,7 @@
 # AP_FLAKE8_CLEAN
 
 import argparse
+import os
 import subprocess
 import tempfile
 import time
@@ -14,9 +15,13 @@ from pymavlink import mavutil
 
 
 @contextmanager
-def boot(binary, directory, cut_power=False, instance=71):
+def boot(binary, directory, cut_power=False, instance=71, flash=False, cut_after=None):
+    env = os.environ.copy()
+    if cut_after is not None:
+        env["SITL_STORAGE_CUT_AFTER"] = str(cut_after)
+    extra = ["--set-storage-posix-enabled", "0", "--set-storage-flash-enabled", "1"] if flash else []
     with subprocess.Popen([binary, "--model", "plane", "--speedup", "5", "-I%u" % instance,
-                           "--home", "-35.362938,149.165085,585,354"],
+                           "--home", "-35.362938,149.165085,585,354", *extra], env=env,
                           cwd=directory, stdout=subprocess.DEVNULL) as proc:
         try:
             address = "tcp:127.0.0.1:%u" % (5760 + 10 * instance)
@@ -28,7 +33,10 @@ def boot(binary, directory, cut_power=False, instance=71):
                     raise RuntimeError("SITL did not finish booting")
                 yield link
                 # Give SITL's asynchronous parameter and storage writes time to drain.
-                if cut_power:
+                if cut_after is not None:
+                    if proc.wait(timeout=10) != 86:
+                        raise RuntimeError("Did not reach requested storage barrier")
+                elif cut_power:
                     proc.kill()
                 else:
                     time.sleep(1)
