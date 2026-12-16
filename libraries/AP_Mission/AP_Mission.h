@@ -451,6 +451,24 @@ public:
         AP_Mission_Storage::Extension extension;
 #endif
 
+        float waypoint_acceptance_m() const {
+#if AP_MISSION_EXTENSIONS_ENABLED
+            if (has_extension) {
+                return extension.param2;
+            }
+#endif
+            return LOWBYTE(p1);
+        }
+
+        float waypoint_passby_m() const {
+#if AP_MISSION_EXTENSIONS_ENABLED
+            if (has_extension) {
+                return MAX(0.0f, extension.param3);
+            }
+#endif
+            return HIGHBYTE(p1);
+        }
+
         float get_loiter_turns() const {
 #if AP_MISSION_EXTENSIONS_ENABLED
             if (has_extension) {
