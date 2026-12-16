@@ -51,6 +51,21 @@ const AP_Param::GroupInfo AP_Mission::var_info[] = {
 
 extern const AP_HAL::HAL& hal;
 
+#if AP_MISSION_EXTENSIONS_ENABLED
+bool AP_Mission_Storage::Extension::valid(uint16_t command, uint16_t version) const
+{
+    if (!isfinite(param1) || !isfinite(param3) || param1 < 0 || fabsf(param3) > UINT16_MAX) {
+        return false;
+    }
+    switch (command) {
+    case MAV_CMD_NAV_LOITER_TURNS:
+        return param1 <= 255;
+    default:
+        return false;
+    }
+}
+#endif
+
 // storage object
 AP_Mission_Storage AP_Mission::_storage;
 
@@ -80,7 +95,7 @@ void AP_Mission::init()
         GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Mission storage unavailable");
     }
 
-#if AP_MISSION_LOITER_EXTENSIONS_ENABLED
+#if AP_MISSION_EXTENSIONS_ENABLED
     if (_commands_max > 0) {
         _storage.load_extensions(_cmd_total.get());
     }
@@ -335,7 +350,7 @@ void AP_Mission::truncate(uint16_t index)
 {
     WITH_SEMAPHORE(_rsem);
     if ((unsigned)_cmd_total > index) {
-#if AP_MISSION_LOITER_EXTENSIONS_ENABLED
+#if AP_MISSION_EXTENSIONS_ENABLED
         _storage.truncate(index);
 #endif
         _cmd_total.set_and_save(index);
@@ -981,9 +996,9 @@ bool AP_Mission::read_cmd_from_storage(uint16_t index, Mission_Command& cmd) con
         memcpy((void *)&cmd.content, packed_content.bytes, 12);
     }
 
-#if AP_MISSION_LOITER_EXTENSIONS_ENABLED
+#if AP_MISSION_EXTENSIONS_ENABLED
     if (cmd.id == MAV_CMD_NAV_LOITER_TURNS &&
-        !_storage.read_loiter(index, cmd.loiter_precision, cmd.have_loiter_precision)) {
+        !_storage.read_extension(index, cmd.extension, cmd.has_extension)) {
         return false;
     }
 #endif
@@ -1065,9 +1080,9 @@ bool AP_Mission::write_cmd_to_storage(uint16_t index, const Mission_Command& cmd
 
     AP_Mission_Storage::Record record;
     record.pack(cmd.id, cmd.p1, packed.bytes);
-#if AP_MISSION_LOITER_EXTENSIONS_ENABLED
-    const auto *loiter = cmd.id == MAV_CMD_NAV_LOITER_TURNS && cmd.have_loiter_precision ? &cmd.loiter_precision : nullptr;
-    const bool stored = _storage.store(index, record, _cmd_total.get(), loiter);
+#if AP_MISSION_EXTENSIONS_ENABLED
+    const auto *extension = cmd.has_extension ? &cmd.extension : nullptr;
+    const bool stored = _storage.store(index, record, _cmd_total.get(), extension);
 #else
     const bool stored = _storage.write(index, record);
 #endif
@@ -1265,7 +1280,7 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
         // Radii below 255m are stored in the top 8 bits as an 8-bit integer.
         // Radii above 255m are stored divided by 10 and a bit set in
         // storage so that on retrieval they are multiplied by 10
-#if AP_MISSION_LOITER_EXTENSIONS_ENABLED
+#if AP_MISSION_EXTENSIONS_ENABLED
         if (packet.param1 < 0 || packet.param1 > 255) {
             return MAV_MISSION_INVALID_PARAM1;
         }
@@ -1288,14 +1303,14 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
             cmd.type_specific_bits |= (1U << 0);
         }
         cmd.p1 |= (radius_m<<8);   // store radius in high byte of p1
-#if AP_MISSION_LOITER_EXTENSIONS_ENABLED
+#if AP_MISSION_EXTENSIONS_ENABLED
         // Compare the exact MAVLink float representation, including fractions
         // too small for the legacy quantisation. Keep p1 intact for downgrade.
-        const AP_Mission_Storage::Loiter legacy {cmd.get_loiter_turns(), cmd.get_loiter_radius_m()};
-        const AP_Mission_Storage::Loiter input {packet.param1, abs_radius};
+        const AP_Mission_Storage::Extension legacy {cmd.get_loiter_turns(), cmd.get_loiter_radius_m()};
+        const AP_Mission_Storage::Extension input {packet.param1, abs_radius};
         if (memcmp(&legacy, &input, sizeof(input)) != 0) {
-            cmd.have_loiter_precision = true;
-            cmd.loiter_precision = {packet.param1, packet.param3};
+            cmd.has_extension = true;
+            cmd.extension = {packet.param1, packet.param3};
         }
 #endif
         cmd.content.location.loiter_ccw = (packet.param3 < 0);
