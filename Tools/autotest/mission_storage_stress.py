@@ -124,12 +124,13 @@ def torn_writes(binary, directory, sd_kb):
     # Reconstruct durable prefixes of a replacement at the actual record,
     # extension and footer boundaries. Simulate loss of the remaining bytes.
     path = Path(directory) / ("mission.stg" if sd_kb else "eeprom.bin")
-    base, end = (0, sd_kb * 1024) if sd_kb else (1280, 10028 + 5204)
     before = [HOME, (TIME, 8.75, -210.5), (TURNS, 2.5, 375.5)]
     after = [HOME, (TIME, 4.25, -110.5), before[2]]
     with boot(binary, directory) as link:
         transfer(link, before)
     old = path.read_bytes()
+    # StorageAccess caps a 64 KiB file at UINT16_MAX bytes.
+    base, end = (0, len(old)) if sd_kb else (1280, 10028 + 5204)
     with boot(binary, directory) as link:
         transfer(link, after[1:2], start=1)
     new = path.read_bytes()
