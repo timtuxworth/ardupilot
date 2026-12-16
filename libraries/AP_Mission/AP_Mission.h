@@ -55,6 +55,8 @@
 #define AP_MISSION_SDCARD_FILENAME "mission.stg"
 #endif
 
+#include "AP_Mission_Storage.h"
+
 union PackedContent;
 
 /// @class    AP_Mission
@@ -832,7 +834,7 @@ public:
 private:
     static AP_Mission *_singleton;
 
-    static StorageAccess _storage;
+    static AP_Mission_Storage _storage;
 
     static bool stored_in_location(uint16_t id);
 
