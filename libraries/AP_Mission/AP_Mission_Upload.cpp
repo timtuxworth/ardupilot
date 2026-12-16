@@ -106,7 +106,7 @@ bool AP_Mission_Storage::journal_io(uint8_t tag, Journal &header, uint8_t *data,
     const uint32_t size = size_bytes();
     const auto valid = [&]() {
         return header.size == size && header.count <= capacity() &&
-               header.extensions < MAX(1U, header.count) && FIRST_CMD + header.length() <= size &&
+               header.extensions < MAX(1U, 2U * header.count) && FIRST_CMD + header.length() <= size &&
                uint32_t(header.prefix) + header.suffix <= header.front() &&
                (!on_sd || (!header.prefix && !header.suffix)) &&
                (on_sd || (pos >= FIRST_CMD + header.front() &&
@@ -193,13 +193,16 @@ bool AP_Mission_Storage::recover(AP_Int16 &total)
 
 bool AP_Mission_Storage::commit(const Item *items, uint16_t count, AP_Int16 &total)
 {
+    bool multi = false;
     Journal header {count, 0, size_bytes(), 0, 0, 0};
     for (uint16_t i = 1; i < count; i++) {
         if (items[i].precise) {
             if (!items[i].value.valid(items[i].record.id(), EXTENSION_VERSION)) {
                 return false;
             }
-            header.extensions++;
+            const uint8_t blocks = Extension::blocks(items[i].record.id());
+            multi |= blocks > 1;
+            header.extensions += blocks;
         }
     }
     if (FIRST_CMD + header.length() > header.size) {
@@ -213,10 +216,10 @@ bool AP_Mission_Storage::commit(const Item *items, uint16_t count, AP_Int16 &tot
     uint32_t crc = 0;
     for (uint16_t i = 1; i < count; i++) {
         memcpy(data + (i - 1U) * sizeof(Record), &items[i].record, sizeof(Record));
-        if (items[i].precise) {
+        const uint8_t blocks = items[i].precise ? Extension::blocks(items[i].record.id()) : 0;
+        for (uint8_t block = 0; block < blocks; block++) {
             Entry entry;
-            entry.index = i;
-            memcpy(entry.payload, &items[i].value, sizeof(entry.payload));
+            entry.pack(i, items[i].value, block);
             cursor += sizeof(entry);
             memcpy(data + header.length() - cursor - sizeof(Footer), &entry, sizeof(entry));
             crc = crc_crc32(crc, reinterpret_cast<const uint8_t *>(&entry), sizeof(entry));
@@ -226,7 +229,7 @@ bool AP_Mission_Storage::commit(const Item *items, uint16_t count, AP_Int16 &tot
         Footer footer {};
         if (header.extensions) {
             footer.magic = EXTENSION_MAGIC;
-            footer.version = EXTENSION_VERSION;
+            footer.version = multi ? EXTENSION_VERSION : 2;
             footer.items = count;
             footer.entries = header.extensions;
             footer.mission_crc = crc_crc32(crc_crc32(0, data, header.front()),
