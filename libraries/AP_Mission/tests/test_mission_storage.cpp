@@ -87,9 +87,56 @@ TEST(MissionStorage, WaypointParameters)
     item.param3 = 65536;
     EXPECT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_INVALID_PARAM3);
 }
+
+TEST(MissionStorage, PrecisionBlocks)
+{
+    mavlink_mission_item_int_t item {};
+    AP_Mission::Mission_Command cmd {};
+    item.command = MAV_CMD_NAV_SPLINE_WAYPOINT;
+    item.frame = MAV_FRAME_GLOBAL_RELATIVE_ALT;
+    item.param1 = 0.75f;
+    ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
+    ASSERT_TRUE(cmd.has_extension);
+    EXPECT_EQ(cmd.get_loiter_time_ms(), 750U);
+    EXPECT_FALSE(cmd.extension.valid(item.command, 3));
+    EXPECT_TRUE(cmd.extension.valid(item.command, 4));
+    EXPECT_EQ(Extension::blocks(item.command), 1);
+
+    item.command = MAV_CMD_NAV_ATTITUDE_TIME;
+    item.param1 = 3;
+    item.param2 = -0.0f;
+    ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
+    EXPECT_FALSE(cmd.has_extension);
+    item.param2 = -0.25f;
+    ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
+    ASSERT_TRUE(cmd.has_extension);
+    EXPECT_EQ(Extension::blocks(item.command), 2);
+    EXPECT_FLOAT_EQ(cmd.precise_param(2, 0), -0.25f);
+}
+
+TEST(MissionStorage, GimbalModes)
+{
+    mavlink_mission_item_int_t item {};
+    AP_Mission::Mission_Command cmd {};
+    item.command = MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW;
+    item.param1 = 100;
+    ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
+    EXPECT_FALSE(cmd.has_extension);
+    item.param1 = 90.25f;
+    ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
+    EXPECT_GT(cmd.content.gimbal_manager_pitchyaw.pitch_angle_deg, 90);
+    item.param1 = item.param2 = item.param3 = item.param4 = NAN;
+    EXPECT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_INVALID);
+    item.x = GIMBAL_MANAGER_FLAGS_NEUTRAL;
+    ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
+    ASSERT_TRUE(cmd.has_extension);
+    EXPECT_TRUE(cmd.extension.valid(item.command, 4));
+    item.x = 256;
+    EXPECT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_INVALID_PARAM5_X);
+}
 #endif
 
-TEST(MissionStorage, GateNotExecutable)
+TEST(MissionStorage, GateRequiresSupportedVehicle)
 {
     mavlink_mission_item_int_t item {};
     item.command = MAV_CMD_CONDITION_GATE;
