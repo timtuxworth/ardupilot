@@ -45,7 +45,7 @@ bool AP_Mission_Storage::Record::unpack_location16(uint16_t &param, uint8_t *loc
     param = 0;
     if (extension != nullptr) {
         if (!isfinite(extension->param1) || extension->param1 < 1 || extension->param1 > UINT16_MAX ||
-            extension->param1 != floorf(extension->param1)) {
+            extension->param1 > floorf(extension->param1)) {
             return false;
         }
         param = uint16_t(extension->param1);

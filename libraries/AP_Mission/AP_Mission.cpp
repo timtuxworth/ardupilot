@@ -64,7 +64,7 @@ bool AP_Mission_Storage::Extension::valid(uint16_t command, uint16_t version) co
         return version >= 2 && param1 <= UINT16_MAX;
     default:
         return version >= 2 && command >= 256 && AP_Mission::cmd_has_location(command) &&
-               param1 >= 1 && param1 <= UINT16_MAX && param1 == floorf(param1) && is_zero(param3);
+               param1 >= 1 && param1 <= UINT16_MAX && param1 <= floorf(param1) && is_zero(param3);
     }
 }
 #endif
