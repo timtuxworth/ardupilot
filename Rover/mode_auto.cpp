@@ -925,12 +925,7 @@ bool ModeAuto::do_circle(const AP_Mission::Mission_Command& cmd)
     circle_center.sanitize(rover.current_loc);
 
     // calculate radius
-    uint16_t circle_radius_m = HIGHBYTE(cmd.p1); // circle radius held in high byte of p1
-    if (cmd.id == MAV_CMD_NAV_LOITER_TURNS &&
-        cmd.type_specific_bits & (1U << 0)) {
-        // special storage handling allows for larger radii
-        circle_radius_m *= 10;
-    }
+    const float circle_radius_m = cmd.get_loiter_radius_m();
 
     // initialise circle mode
     if (g2.mode_circle.set_center(circle_center, circle_radius_m, cmd.content.location.loiter_ccw)) {
