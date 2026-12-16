@@ -118,7 +118,7 @@ def interruption(binary, directory):
     print("Passed full and partial upload interruptions and immediate post-ACK kill", flush=True)
 
 
-def torn_writes(binary, directory, sd_kb):
+def torn_writes(binary, directory, sd_kb, legacy):
     # Reconstruct durable prefixes of a replacement at the actual record,
     # extension and footer boundaries. Simulate loss of the remaining bytes.
     path = Path(directory) / ("mission.stg" if sd_kb else "eeprom.bin")
@@ -140,11 +140,36 @@ def torn_writes(binary, directory, sd_kb):
     image = bytearray(old)
     tag = 255 if sd_kb else 1
     if not sd_kb:
-        image[base+64:base+144] = new[base+64:base+144]
+        image[base+64:base+148] = new[base+64:base+148]
     path.write_bytes(image)
     with boot(binary, directory) as link:
         verify(link, before)
     image[base+2] = tag
+    # A damaged redo copy must leave the mission unavailable, never
+    # silently fall back to a torn record or a legacy approximation.
+    path.write_bytes(image)
+    redo = Path(directory) / "mission.stg.redo" if sd_kb else path
+    valid = redo.read_bytes()
+    damaged = bytearray(valid)
+    damaged[16 if sd_kb else base+64+16] ^= 1
+    redo.write_bytes(damaged)
+    with boot(binary, directory) as link:
+        if download(link) not in ([], [HOME]):
+            raise RuntimeError("Accepted corrupt redo journal")
+    redo.write_bytes(valid)
+    if legacy and sd_kb <= 64:
+        # Downgrading before recovery must expose no executable commands.
+        # Restore both the parameter store and mission image for replay.
+        params = Path(directory) / "eeprom.bin"
+        saved = params.read_bytes()
+        image[start:start+2] = new[start:start+2]
+        path.write_bytes(image)
+        with boot(legacy, directory) as link:
+            if download(link) not in ([], [HOME]):
+                raise RuntimeError("Legacy reader executed pending records")
+        params.write_bytes(saved)
+        image[start:start+2] = old[start:start+2]
+        print("Passed downgrade with pending marker", flush=True)
     for offset, size in [(start, 0), (start, 2), (start, 15), (end-28, 7),
                          (end-28, 10), (end-18, 15), (end-18, 18)]:
         image[offset:offset+size] = new[offset:offset+size]
@@ -198,6 +223,16 @@ def barrier_cuts(binary, directory, sd_kb, flash=False):
             transfer(link, original)
         print("Passed barrier %u flash=%s sd=%u" % (barrier, flash, sd_kb), flush=True)
     if not sd_kb:
+        # A complete second copy cannot fit, but a one-record delta can.
+        near_full = [HOME] * 640
+        with launch() as link:
+            transfer(link, near_full)
+        near_full[310] = replacement[1]
+        with launch(cut_after=4) as link:
+            transfer(link, [near_full[310]], start=310, expect_cut=True)
+        with launch() as link:
+            verify(link, near_full)
+        print("Passed near-full delta recovery flash=%s" % flash, flush=True)
         # A full-size image cannot leave room for a journal. Cut before
         # publication, after the data has reached persistent storage.
         with launch(cut_after=5) as link:
@@ -217,6 +252,7 @@ def main():
     parser.add_argument("--seed", type=int, default=35700)
     parser.add_argument("--steps", type=int, default=100)
     parser.add_argument("--storage", type=int, nargs="+", default=[0, 64, 80])
+    parser.add_argument("--legacy", type=Path)
     parser.add_argument("--instance", type=int, default=72)
     parser.add_argument("--flash-only", action="store_true")
     parser.add_argument("--barriers-only", action="store_true")
@@ -241,7 +277,7 @@ def main():
                 continue
             edit(binary, directory, args.seed, args.steps)
             interruption(binary, directory)
-            torn_writes(binary, directory, sd_kb)
+            torn_writes(binary, directory, sd_kb, args.legacy.resolve() if args.legacy else None)
             if not sd_kb:
                 full_internal(binary, directory)
 
