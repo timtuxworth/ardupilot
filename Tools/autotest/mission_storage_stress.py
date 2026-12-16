@@ -4,6 +4,7 @@
 
 import argparse
 import functools
+import math
 import random
 import tempfile
 
@@ -20,13 +21,14 @@ TURNS = M.MAV_CMD_NAV_LOITER_TURNS
 TIME = M.MAV_CMD_NAV_LOITER_TIME
 HOME = (WP, 0, 0)
 EXAMPLES = [
+    (WP, 0.75, 301.5, 500.25, -12.5), (WP, 2.25, -50.5, 0.25, None),
     (WP, 0, 0), (TURNS, 0.5, 150), (TURNS, 1.75, -375.5),
     (TURNS, 0, 255.5), (TIME, 0, -1), (TIME, 1, 1),
     (TIME, 3.75, -173.5), (TIME, 0.125, 0), (TIME, 255, 256.25),
 ]
 
 
-def transfer(link, items, start=None, stop_before=None, expect_cut=False):
+def transfer(link, items, start=None, stop_before=None, expect_cut=False, expected_ack=M.MAV_MISSION_ACCEPTED):
     if start is None:
         link.mav.mission_count_send(1, 1, len(items))
         start = 0
@@ -35,13 +37,14 @@ def transfer(link, items, start=None, stop_before=None, expect_cut=False):
     while True:
         msg = receive(link, ["MISSION_REQUEST", "MISSION_REQUEST_INT", "MISSION_ACK"])
         if msg.get_type() == "MISSION_ACK":
-            if msg.type != M.MAV_MISSION_ACCEPTED or stop_before is not None:
+            if msg.type != expected_ack or stop_before is not None:
                 raise RuntimeError(msg)
             return
         if msg.seq == stop_before:
             return
-        cmd, p1, p3 = items[msg.seq - start]
-        link.mav.mission_item_int_send(1, 1, msg.seq, 3, cmd, 0, 1, p1, 0, p3, 0,
+        cmd, p1, p3, *extra = items[msg.seq - start]
+        p2, p4 = extra or (0, 0)
+        link.mav.mission_item_int_send(1, 1, msg.seq, 3, cmd, 0, 1, p1, p2, p3, math.nan if p4 is None else p4,
                                        -353629380 + msg.seq, 1491650850, 100)
         if expect_cut and msg.seq == start + len(items) - 1:
             return
@@ -56,7 +59,10 @@ def download(link):
         item = receive(link, "MISSION_ITEM_INT")
         if item.seq != seq or item.x != -353629380 + seq or item.y != 1491650850 or item.z != 100:
             raise RuntimeError(item)
-        items.append((item.command, item.param1, item.param3))
+        fields = (item.command, item.param1, item.param3)
+        if item.command == WP and (item.param2 or item.param4):
+            fields += (item.param2, None if math.isnan(item.param4) else item.param4)
+        items.append(fields)
     link.mav.mission_ack_send(1, 1, 0)
     return items
 
@@ -208,7 +214,7 @@ def barrier_cuts(binary, directory, sd_kb, flash=False):
     # Change both the command count and the extension count. The test
     # process exits inside the storage barrier, before returning an ACK.
     original = [HOME, (TIME, 8.75, -210.5), (TURNS, 2.5, 375.5)]
-    replacement = [HOME, (TIME, 260.25, 110.5), HOME, HOME]
+    replacement = [HOME, (TIME, 260.25, 110.5), EXAMPLES[0], EXAMPLES[1]]
     launch = functools.partial(boot, binary, directory, flash=flash)
     # The internal HAL also persists MIS_TOTAL for SD missions.
     cuts = [(1, original), (2, replacement)] if sd_kb else [
@@ -227,7 +233,7 @@ def barrier_cuts(binary, directory, sd_kb, flash=False):
         near_full = [HOME] * 640
         with launch() as link:
             transfer(link, near_full)
-        near_full[310] = replacement[1]
+        near_full[310] = EXAMPLES[0]
         with launch(cut_after=4) as link:
             transfer(link, [near_full[310]], start=310, expect_cut=True)
         with launch() as link:
@@ -246,6 +252,79 @@ def barrier_cuts(binary, directory, sd_kb, flash=False):
         print("Passed no-journal cut and retry flash=%s" % flash, flush=True)
 
 
+def waypoint_compat(binary, legacy, directory, flash):
+    launch = functools.partial(boot, directory=directory, flash=flash)
+    # 9842 bytes across three internal segments. Home occupies slot zero.
+    full = [HOME] + [(WP, 0, 255, 127, 0)] * 654
+    path = Path(directory) / "eeprom.bin"
+
+    def records():
+        data = path.read_bytes()
+        mission = data[1280:3786] + data[5932:8064] + data[10028:15232]
+        return mission[:4] + mission[19:4+655*15]
+
+    with launch(legacy) as link:
+        transfer(link, full)
+        verify(link, full)
+    baseline = None if flash else records()
+    with launch(binary) as link:
+        verify(link, full)
+        transfer(link, full)
+        transfer(link, full + [HOME], expected_ack=M.MAV_MISSION_NO_SPACE)
+        transfer(link, [EXAMPLES[0]], start=1, expected_ack=M.MAV_MISSION_ERROR)
+        verify(link, full)
+    if not flash and records() != baseline:
+        raise RuntimeError("Legacy waypoint bytes changed")
+    with launch(legacy) as link:
+        verify(link, full)
+    default_yaw = [HOME] + [(WP, 0, 255, 127, None)] * 654
+    with launch(binary) as link:
+        transfer(link, default_yaw)
+    with launch(binary) as link:
+        verify(link, default_yaw)
+        transfer(link, [HOME] + EXAMPLES[:2])
+    with launch(legacy) as link:
+        verify(link, [HOME, (WP, 0, 255, 255, 0), HOME])
+    with launch(binary) as link:
+        verify(link, [HOME] + EXAMPLES[:2])
+    with launch(legacy) as link:
+        transfer(link, [(WP, 0, 25, 15, 0)], start=1)
+    with launch(binary) as link:
+        # Default yaw survives in the untouched base record. The legacy
+        # edit must invalidate the fractional data for both waypoints.
+        verify(link, [HOME, (WP, 0, 25, 15, 0), (WP, 0, 0, 0, None)])
+        # Exactly one 38-byte overlay fits alongside 653 total records.
+        boundary = [HOME, EXAMPLES[0]] + full[2:653]
+        transfer(link, boundary)
+        transfer(link, boundary + [HOME], expected_ack=M.MAV_MISSION_ERROR)
+        verify(link, boundary)
+        transfer(link, [full[1]], start=1)
+        verify(link, full[:653])
+        transfer(link, full)
+    with launch(legacy) as link:
+        verify(link, full)
+    print("Passed legacy 655-slot upgrade, downgrade, edit and capacity checks flash=%s" % flash, flush=True)
+
+
+def waypoint_versions(binary, previous, directory):
+    # A v2 writer must still be understood after upgrading. A mixed v3
+    # overlay degrades to the base values on the previous prototype.
+    timed = (TIME, 3.75, -173.5)
+    with boot(previous, directory) as link:
+        transfer(link, [HOME, timed, HOME])
+    with boot(binary, directory) as link:
+        verify(link, [HOME, timed, HOME])
+        transfer(link, [EXAMPLES[0]], start=2)
+    with boot(previous, directory) as link:
+        verify(link, [HOME, (TIME, 3, -1), (WP, 0, 255, 255, 0)])
+    with boot(binary, directory) as link:
+        verify(link, [HOME, timed, EXAMPLES[0]])
+        transfer(link, [HOME], start=2)
+    with boot(previous, directory) as link:
+        verify(link, [HOME, timed, HOME])
+    print("Passed v2/v3 mixed extension round trip", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -253,12 +332,23 @@ def main():
     parser.add_argument("--steps", type=int, default=100)
     parser.add_argument("--storage", type=int, nargs="+", default=[0, 64, 80])
     parser.add_argument("--legacy", type=Path)
+    parser.add_argument("--previous", type=Path)
     parser.add_argument("--instance", type=int, default=72)
+    parser.add_argument("--waypoints-only", action="store_true")
     parser.add_argument("--flash-only", action="store_true")
     parser.add_argument("--barriers-only", action="store_true")
     args = parser.parse_args()
     binary = args.binary.resolve()
     boot.keywords["instance"] = args.instance
+    if args.previous:
+        with tempfile.TemporaryDirectory() as directory:
+            waypoint_versions(binary, args.previous.resolve(), directory)
+    if args.waypoints_only:
+        if not args.legacy:
+            parser.error("--waypoints-only requires --legacy")
+        with tempfile.TemporaryDirectory() as directory:
+            waypoint_compat(binary, args.legacy.resolve(), directory, args.flash_only)
+        return
     if args.flash_only:
         with tempfile.TemporaryDirectory() as directory:
             barrier_cuts(binary, directory, 0, flash=True)
