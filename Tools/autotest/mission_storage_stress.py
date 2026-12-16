@@ -26,7 +26,7 @@ EXAMPLES = [
 ]
 
 
-def transfer(link, items, start=None, stop_before=None):
+def transfer(link, items, start=None, stop_before=None, expect_cut=False):
     if start is None:
         link.mav.mission_count_send(1, 1, len(items))
         start = 0
@@ -43,6 +43,8 @@ def transfer(link, items, start=None, stop_before=None):
         cmd, p1, p3 = items[msg.seq - start]
         link.mav.mission_item_int_send(1, 1, msg.seq, 3, cmd, 0, 1, p1, 0, p3, 0,
                                        -353629380 + msg.seq, 1491650850, 100)
+        if expect_cut and msg.seq == start + len(items) - 1:
+            return
 
 
 def download(link):
@@ -177,14 +179,54 @@ def full_internal(binary, directory):
     print("Passed maximum capacity, unavailable recovery and re-upload", flush=True)
 
 
+def barrier_cuts(binary, directory, sd_kb, flash=False):
+    # Change both the command count and the extension count. The test
+    # process exits inside the storage barrier, before returning an ACK.
+    original = [HOME, (TIME, 8.75, -210.5), (TURNS, 2.5, 375.5)]
+    replacement = [HOME, (TIME, 260.25, 110.5), HOME, HOME]
+    launch = functools.partial(boot, binary, directory, flash=flash)
+    # The internal HAL also persists MIS_TOTAL for SD missions.
+    cuts = [(1, original), (2, replacement)] if sd_kb else [
+        (3, original), (4, replacement), (5, replacement), (6, replacement), (7, replacement)]
+    with launch() as link:
+        transfer(link, original)
+    for barrier, expected in cuts:
+        with launch(cut_after=barrier) as link:
+            transfer(link, replacement, expect_cut=True)
+        with launch(cut_power=True) as link:
+            verify(link, expected)
+            transfer(link, original)
+        print("Passed barrier %u flash=%s sd=%u" % (barrier, flash, sd_kb), flush=True)
+    if not sd_kb:
+        # A full-size image cannot leave room for a journal. Cut before
+        # publication, after the data has reached persistent storage.
+        with launch(cut_after=5) as link:
+            transfer(link, [HOME] * 655, expect_cut=True)
+        with launch() as link:
+            if download(link) not in ([], [HOME]):
+                raise RuntimeError("Exposed an uncommitted full mission")
+            transfer(link, original)
+        with launch() as link:
+            verify(link, original)
+        print("Passed no-journal cut and retry flash=%s" % flash, flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--seed", type=int, default=35700)
     parser.add_argument("--steps", type=int, default=100)
     parser.add_argument("--storage", type=int, nargs="+", default=[0, 64, 80])
+    parser.add_argument("--instance", type=int, default=72)
+    parser.add_argument("--flash-only", action="store_true")
+    parser.add_argument("--barriers-only", action="store_true")
     args = parser.parse_args()
     binary = args.binary.resolve()
+    boot.keywords["instance"] = args.instance
+    if args.flash_only:
+        with tempfile.TemporaryDirectory() as directory:
+            barrier_cuts(binary, directory, 0, flash=True)
+        return
     for sd_kb in args.storage:
         print("Testing BRD_SD_MISSION=%u" % sd_kb, flush=True)
         with tempfile.TemporaryDirectory() as directory:
@@ -194,6 +236,9 @@ def main():
                     ack = receive(link, "PARAM_VALUE")
                     if ack.param_id != "BRD_SD_MISSION" or ack.param_value != sd_kb:
                         raise RuntimeError(ack)
+            barrier_cuts(binary, directory, sd_kb)
+            if args.barriers_only:
+                continue
             edit(binary, directory, args.seed, args.steps)
             interruption(binary, directory)
             torn_writes(binary, directory, sd_kb)
