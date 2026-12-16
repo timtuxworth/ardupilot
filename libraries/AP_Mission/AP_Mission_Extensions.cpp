@@ -1,6 +1,6 @@
 #include "AP_Mission_config.h"
 
-#if AP_MISSION_ENABLED && AP_MISSION_LOITER_EXTENSIONS_ENABLED
+#if AP_MISSION_ENABLED && AP_MISSION_EXTENSIONS_ENABLED
 #include "AP_Mission.h"
 #include <AP_Math/crc.h>
 #include <GCS_MAVLink/GCS.h>
@@ -8,8 +8,8 @@
 #include <AP_Filesystem/AP_Filesystem.h>
 #endif
 
-static constexpr uint32_t LOITER_MAGIC = 0x3152544C; // LTR1
-static constexpr uint16_t LOITER_VERSION = 1;
+static constexpr uint32_t EXTENSION_MAGIC = 0x3152544C; // LTR1
+static constexpr uint16_t EXTENSION_VERSION = 1;
 
 static uint32_t extend_crc(uint32_t crc, const void *data, uint32_t len)
 {
@@ -91,7 +91,7 @@ bool AP_Mission_Storage::find_entry(uint16_t index, uint16_t &slot, bool &found)
     return true;
 }
 
-bool AP_Mission_Storage::read_loiter(uint16_t index, Loiter &loiter, bool &found) const
+bool AP_Mission_Storage::read_extension(uint16_t index, Extension &extension, bool &found) const
 {
     uint16_t slot;
     if (!find_entry(index, slot, found)) {
@@ -102,7 +102,7 @@ bool AP_Mission_Storage::read_loiter(uint16_t index, Loiter &loiter, bool &found
         if (!read_entry(slot, entry) || entry.index != index) {
             return false;
         }
-        loiter = {entry.turns, entry.radius_m};
+        memcpy(&extension, entry.payload, sizeof(extension));
     }
     return true;
 }
@@ -127,9 +127,7 @@ bool AP_Mission_Storage::scan_entries(uint16_t count)
     uint16_t previous = 0;
     for (uint16_t i = 0; i < entries; i++) {
         Entry entry;
-        if (!read_entry(i, entry) || entry.index <= previous || entry.index >= count ||
-            !isfinite(entry.turns) || entry.turns < 0 || entry.turns > 255 ||
-            !isfinite(entry.radius_m) || fabsf(entry.radius_m) > UINT16_MAX) {
+        if (!read_entry(i, entry) || entry.index <= previous || entry.index >= count) {
             return false;
         }
         previous = entry.index;
@@ -138,10 +136,29 @@ bool AP_Mission_Storage::scan_entries(uint16_t count)
     return true;
 }
 
+// The command ID in the CRC-protected base record selects the codec.
+// Validate only after checking both CRCs so an edit can retire stale data.
+bool AP_Mission_Storage::validate_entries(uint16_t version) const
+{
+    for (uint16_t i = 0; i < entries; i++) {
+        Entry entry;
+        Record record;
+        if (!read_entry(i, entry) || !read(entry.index, record)) {
+            return false;
+        }
+        Extension value;
+        memcpy(&value, entry.payload, sizeof(value));
+        if (!value.valid(record.id(), version)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 void AP_Mission_Storage::discard_extensions()
 {
     entries = 0;
-    GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Mission: using legacy loiter precision");
+    GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Mission: using legacy mission precision");
 }
 
 void AP_Mission_Storage::load_extensions(uint16_t count)
@@ -150,11 +167,11 @@ void AP_Mission_Storage::load_extensions(uint16_t count)
     Footer footer;
     const uint32_t used = 4U + count * sizeof(Record);
     if (used + sizeof(footer) > size_bytes() ||
-        !tail_read(sizeof(footer), &footer, sizeof(footer)) || footer.magic != LOITER_MAGIC) {
+        !tail_read(sizeof(footer), &footer, sizeof(footer)) || footer.magic != EXTENSION_MAGIC) {
         return;
     }
     entries = footer.entries;
-    if (footer.version != LOITER_VERSION || entries == 0 || entries >= footer.items ||
+    if (footer.version != EXTENSION_VERSION || entries == 0 || entries >= footer.items ||
         used + sizeof(footer) + entries * sizeof(Entry) > size_bytes() ||
         !scan_entries(footer.items) || footer.crc != extend_crc(entries_crc, &footer, offsetof(Footer, crc)) ||
         !scan_records(count)) {
@@ -169,6 +186,8 @@ void AP_Mission_Storage::load_extensions(uint16_t count)
         if (!save_footer(count)) {
             GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Mission: stale footer write failed");
         }
+    } else if (!validate_entries(footer.version)) {
+        discard_extensions();
     }
 }
 
@@ -178,15 +197,15 @@ bool AP_Mission_Storage::save_footer(uint16_t count)
         const uint32_t clear = 0;
         return tail_write(sizeof(Footer), &clear, sizeof(clear));
     }
-    Footer footer {LOITER_MAGIC, LOITER_VERSION, count, entries,
+    Footer footer {EXTENSION_MAGIC, EXTENSION_VERSION, count, entries,
                    extend_crc(records_crc, &count, sizeof(count)), 0};
     footer.crc = extend_crc(entries_crc, &footer, offsetof(Footer, crc));
     return tail_write(sizeof(footer), &footer, sizeof(footer));
 }
 
-bool AP_Mission_Storage::store(uint16_t index, const Record &record, uint16_t count, const Loiter *loiter)
+bool AP_Mission_Storage::store(uint16_t index, const Record &record, uint16_t count, const Extension *extension)
 {
-    if (index == 0 || (entries == 0 && loiter == nullptr)) {
+    if (index == 0 || (entries == 0 && extension == nullptr)) {
         return write(index, record);
     }
     const bool append = index == count;
@@ -196,10 +215,10 @@ bool AP_Mission_Storage::store(uint16_t index, const Record &record, uint16_t co
     if (!append && !find_entry(index, slot, found)) {
         return false;
     }
-    const uint16_t needed = entries - unsigned(found) + unsigned(loiter != nullptr);
+    const uint16_t needed = entries - unsigned(found) + unsigned(extension != nullptr);
     const uint32_t end = 4U + new_count * sizeof(Record);
     if (needed > 0 && end + sizeof(Footer) + needed * sizeof(Entry) > size_bytes()) {
-        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Mission: no space for loiter precision");
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Mission: no space for extension");
         return false;
     }
     if (!write(index, record)) {
@@ -230,8 +249,10 @@ bool AP_Mission_Storage::store(uint16_t index, const Record &record, uint16_t co
             }
         }
     }
-    if (loiter != nullptr) {
-        const Entry entry {index, loiter->turns, loiter->radius_m};
+    if (extension != nullptr) {
+        Entry entry;
+        entry.index = index;
+        memcpy(entry.payload, extension, sizeof(*extension));
         if (!write_entry(slot, entry)) {
             discard_extensions();
             return false;
@@ -264,4 +285,4 @@ void AP_Mission_Storage::truncate(uint16_t count)
         discard_extensions();
     }
 }
-#endif // AP_MISSION_ENABLED && AP_MISSION_LOITER_EXTENSIONS_ENABLED
+#endif // AP_MISSION_ENABLED && AP_MISSION_EXTENSIONS_ENABLED

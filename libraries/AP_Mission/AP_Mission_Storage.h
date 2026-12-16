@@ -3,9 +3,10 @@
 // Keep the original header, home record and record stride on internal storage.
 class AP_Mission_Storage {
 public:
-    struct Loiter {
-        float turns;
-        float radius_m; // signed
+    struct Extension {
+        float param1;
+        float param3;
+        bool valid(uint16_t command, uint16_t version) const;
     };
 
     struct Record {
@@ -40,10 +41,10 @@ public:
 #endif
     bool read(uint32_t index, Record &record) const;
     bool write(uint32_t index, const Record &record);
-#if AP_MISSION_LOITER_EXTENSIONS_ENABLED
+#if AP_MISSION_EXTENSIONS_ENABLED
     void load_extensions(uint16_t count);
-    bool read_loiter(uint16_t index, Loiter &loiter, bool &found) const;
-    bool store(uint16_t index, const Record &record, uint16_t count, const Loiter *loiter);
+    bool read_extension(uint16_t index, Extension &extension, bool &found) const;
+    bool store(uint16_t index, const Record &record, uint16_t count, const Extension *extension);
     void truncate(uint16_t count);
 
 private:
@@ -57,9 +58,9 @@ private:
     };
     struct PACKED Entry {
         uint16_t index;
-        float turns;
-        float radius_m;
+        uint8_t payload[sizeof(Extension)];
     };
+    static_assert(sizeof(Extension) == 8, "extension payload must fit one slot");
     static_assert(sizeof(Footer) == 18 && sizeof(Entry) == 10, "extension layout changed");
     uint16_t entries;
     uint32_t records_crc;
@@ -72,6 +73,7 @@ private:
     bool find_entry(uint16_t index, uint16_t &slot, bool &found) const;
     bool scan_records(uint16_t count);
     bool scan_entries(uint16_t count);
+    bool validate_entries(uint16_t version) const;
     bool save_footer(uint16_t count);
     void discard_extensions();
 #endif
