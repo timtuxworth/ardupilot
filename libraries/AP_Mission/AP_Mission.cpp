@@ -54,6 +54,28 @@ extern const AP_HAL::HAL& hal;
 #if AP_MISSION_EXTENSIONS_ENABLED
 bool AP_Mission_Storage::Extension::valid(uint16_t command, uint16_t version) const
 {
+    if (version >= 4) {
+        switch (command) {
+        case MAV_CMD_NAV_SCRIPT_TIME:
+            return isfinite(param1) && param1 >= 0 && param1 <= 255 && param1 <= floorf(param1) &&
+                   isfinite(param2) && param2 >= 0 && param2 <= 255 && isfinite(param3) && isfinite(param4);
+        case MAV_CMD_NAV_ATTITUDE_TIME:
+            return isfinite(param1) && param1 >= 0 && param1 <= UINT16_MAX &&
+                   isfinite(param2) && fabsf(param2) <= 180 && isfinite(param3) && fabsf(param3) <= 90 &&
+                   isfinite(param4) && param4 >= -180 && param4 <= 360;
+        case MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW:
+            return !isinf(param1) && !isinf(param2) && !isinf(param3) && !isinf(param4) &&
+                   ((isfinite(param1) && fabsf(param1) <= 90 && isfinite(param2) && fabsf(param2) <= 360) ||
+                    (isfinite(param3) && isfinite(param4)));
+        case MAV_CMD_NAV_SPLINE_WAYPOINT:
+        case MAV_CMD_NAV_LOITER_UNLIM:
+        case MAV_CMD_NAV_LOITER_TO_ALT:
+        case MAV_CMD_NAV_ARC_WAYPOINT:
+        case MAV_CMD_NAV_TAKEOFF:
+        case MAV_CMD_NAV_LAND:
+            return isfinite(param1) && param1 >= 0 && param1 <= UINT16_MAX && isfinite(param3) && is_zero(param3);
+        }
+    }
     if (!isfinite(param1) || !isfinite(param3) || param1 < 0 || fabsf(param3) > UINT16_MAX) {
         return false;
     }
@@ -1063,8 +1085,7 @@ bool AP_Mission::read_cmd_from_storage(uint16_t index, Mission_Command& cmd) con
     }
 
 #if AP_MISSION_EXTENSIONS_ENABLED
-    if ((cmd.id == MAV_CMD_NAV_WAYPOINT || cmd.id == MAV_CMD_NAV_LOITER_TURNS || cmd.id == MAV_CMD_NAV_LOITER_TIME) &&
-        !_storage.read_extension(index, cmd.extension, cmd.has_extension)) {
+    if (!wide_location && !_storage.read_extension(index, cmd.extension, cmd.has_extension)) {
         return false;
     }
 #endif
@@ -1209,6 +1230,22 @@ void AP_Mission::write_home_to_storage()
 
 MAV_MISSION_RESULT AP_Mission::sanity_check_params(const mavlink_mission_item_int_t& packet)
 {
+#if AP_MISSION_EXTENSIONS_ENABLED
+    if (packet.command == MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW) {
+        // NaN means the angle or rate is unspecified. A complete pair
+        // is required below before accepting a motion command.
+        if (isinf(packet.param1)) {
+            return MAV_MISSION_INVALID_PARAM1;
+        }
+        if (isinf(packet.param2)) {
+            return MAV_MISSION_INVALID_PARAM2;
+        }
+        if (isinf(packet.param3)) {
+            return MAV_MISSION_INVALID_PARAM3;
+        }
+        return isinf(packet.param4) ? MAV_MISSION_INVALID_PARAM4 : MAV_MISSION_ACCEPTED;
+    }
+#endif
     const uint8_t allowed = location_default_mask(packet.command);
     if (!isfinite(packet.param1)) {
         return MAV_MISSION_INVALID_PARAM1;
@@ -1293,6 +1330,40 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
         return param_check;
     }
 
+#if AP_MISSION_EXTENSIONS_ENABLED
+    // Keep the integer base for downgrade and add a block only if the
+    // magnitude would be truncated. Validate before narrowing to uint16.
+    float magnitude = 0;
+    switch (cmd.id) {
+    case MAV_CMD_NAV_LOITER_UNLIM:
+        magnitude = fabsf(packet.param3);
+        if (magnitude > UINT16_MAX) {
+            return MAV_MISSION_INVALID_PARAM3;
+        }
+        break;
+    case MAV_CMD_NAV_LOITER_TO_ALT:
+        magnitude = fabsf(packet.param2);
+        if (magnitude > UINT16_MAX) {
+            return MAV_MISSION_INVALID_PARAM2;
+        }
+        break;
+    case MAV_CMD_NAV_ARC_WAYPOINT:
+        magnitude = fabsf(packet.param1);
+        break;
+    case MAV_CMD_NAV_SPLINE_WAYPOINT:
+    case MAV_CMD_NAV_LAND:
+    case MAV_CMD_NAV_TAKEOFF:
+        magnitude = packet.param1;
+        break;
+    }
+    if (magnitude < 0 || magnitude > UINT16_MAX) {
+        return MAV_MISSION_INVALID_PARAM1;
+    }
+    if (magnitude > floorf(magnitude)) {
+        cmd.has_extension = true;
+        cmd.extension = {magnitude, 0, 0, 0};
+    }
+#endif
     // command specific conversions from mavlink packet to mission command
     switch (cmd.id) {
 
@@ -1717,16 +1788,53 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
 
 #if AP_EXTERNAL_BINDING_ENABLED
     case MAV_CMD_NAV_SCRIPT_TIME:
+#if AP_MISSION_EXTENSIONS_ENABLED
+        if (packet.param1 < 0 || packet.param1 > 255 || packet.param1 > floorf(packet.param1)) {
+            return MAV_MISSION_INVALID_PARAM1;
+        }
+        if (packet.param2 < 0 || packet.param2 > 255) {
+            return MAV_MISSION_INVALID_PARAM2;
+        }
+        if (packet.x < INT16_MIN || packet.x > INT16_MAX) {
+            return MAV_MISSION_INVALID_PARAM5_X;
+        }
+        if (packet.y < INT16_MIN || packet.y > INT16_MAX) {
+            return MAV_MISSION_INVALID_PARAM6_Y;
+        }
+        // Do not turn a sub-second timeout into unlimited on downgrade.
+        cmd.content.nav_script_time.command = packet.param1;
+        cmd.content.nav_script_time.timeout_s = ceilf(packet.param2);
+        cmd.content.nav_script_time.arg1.set(constrain_float(packet.param3, -65504, 65504));
+        cmd.content.nav_script_time.arg2.set(constrain_float(packet.param4, -65504, 65504));
+#else
         cmd.content.nav_script_time.command = packet.param1;
         cmd.content.nav_script_time.timeout_s = packet.param2;
         cmd.content.nav_script_time.arg1.set(packet.param3);
         cmd.content.nav_script_time.arg2.set(packet.param4);
+#endif
         cmd.content.nav_script_time.arg3 = int16_t(packet.x);
         cmd.content.nav_script_time.arg4 = int16_t(packet.y);
         break;
 #endif
 
     case MAV_CMD_NAV_ATTITUDE_TIME:
+#if AP_MISSION_EXTENSIONS_ENABLED
+        if (packet.param1 < 0 || packet.param1 > UINT16_MAX) {
+            return MAV_MISSION_INVALID_PARAM1;
+        }
+        if (fabsf(packet.param2) > 180) {
+            return MAV_MISSION_INVALID_PARAM2;
+        }
+        if (fabsf(packet.param3) > 90) {
+            return MAV_MISSION_INVALID_PARAM3;
+        }
+        if (packet.param4 < -180 || packet.param4 > 360) {
+            return MAV_MISSION_INVALID_PARAM4;
+        }
+        if (packet.x < INT16_MIN || packet.x > INT16_MAX) {
+            return MAV_MISSION_INVALID_PARAM5_X;
+        }
+#endif
         cmd.content.nav_attitude_time.time_sec = constrain_float(packet.param1, 0, UINT16_MAX);
         cmd.content.nav_attitude_time.roll_deg = (fabsf(packet.param2) <= 180) ? packet.param2 : 0;
         cmd.content.nav_attitude_time.pitch_deg = (fabsf(packet.param3) <= 90) ? packet.param3 : 0;
@@ -1739,10 +1847,28 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
         break;
 
     case MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW:
+#if AP_MISSION_EXTENSIONS_ENABLED
+        {
+            const bool angles = isfinite(packet.param1) && isfinite(packet.param2) &&
+                                fabsf(packet.param1) <= 90 && fabsf(packet.param2) <= 360;
+            const bool rates = isfinite(packet.param3) && isfinite(packet.param4);
+            if (!angles && !rates) {
+                return MAV_MISSION_INVALID;
+            }
+            // Out-of-range pitch selects legacy rate mode. Never cast NaN
+            // or an unbounded rate directly to an integer.
+            auto &g = cmd.content.gimbal_manager_pitchyaw;
+            g.pitch_angle_deg = angles ? int8_t(packet.param1) : 127;
+            g.yaw_angle_deg = angles ? int16_t(packet.param2) : 0;
+            g.pitch_rate_degs = rates ? int8_t(constrain_float(packet.param3, -128, 127)) : 0;
+            g.yaw_rate_degs = rates ? int8_t(constrain_float(packet.param4, -128, 127)) : 0;
+        }
+#else
         cmd.content.gimbal_manager_pitchyaw.pitch_angle_deg = packet.param1;
         cmd.content.gimbal_manager_pitchyaw.yaw_angle_deg = packet.param2;
         cmd.content.gimbal_manager_pitchyaw.pitch_rate_degs = packet.param3;
         cmd.content.gimbal_manager_pitchyaw.yaw_rate_degs = packet.param4;
+#endif
         cmd.content.gimbal_manager_pitchyaw.flags = packet.x;
         cmd.content.gimbal_manager_pitchyaw.gimbal_id = packet.z;
         break;
@@ -1810,6 +1936,23 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
         return MAV_MISSION_UNSUPPORTED;
     }
 
+#if AP_MISSION_EXTENSIONS_ENABLED
+    // Compare against this vehicle's actual legacy decoder, including
+    // float16 rounding, integer truncation and gimbal mode sentinels.
+    if (cmd.id == MAV_CMD_NAV_SCRIPT_TIME || cmd.id == MAV_CMD_NAV_ATTITUDE_TIME ||
+        cmd.id == MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW) {
+        mavlink_mission_item_int_t base {};
+        if (!mission_cmd_to_mavlink_int(cmd, base)) {
+            return MAV_MISSION_ERROR;
+        }
+        const AP_Mission_Storage::Extension legacy {base.param1, base.param3, base.param2, base.param4};
+        const AP_Mission_Storage::Extension input {packet.param1, packet.param3, packet.param2, packet.param4};
+        if (memcmp(&legacy, &input, sizeof(input)) != 0) {
+            cmd.extension = input;
+            cmd.has_extension = true;
+        }
+    }
+#endif
     // copy location from mavlink to command
     if (stored_in_location(cmd.id)) {
 #if AP_MISSION_EXTENSIONS_ENABLED
@@ -1998,7 +2141,7 @@ bool AP_Mission::mission_cmd_to_mavlink_int(const AP_Mission::Mission_Command& c
         break;
 
     case MAV_CMD_NAV_LOITER_UNLIM:                      // MAV ID: 17
-        packet.param3 = (float)cmd.p1;
+        packet.param3 = (float)cmd.precise_p1();
         if (cmd.content.location.loiter_ccw) {
             packet.param3 *= -1;
         }
@@ -2028,7 +2171,7 @@ bool AP_Mission::mission_cmd_to_mavlink_int(const AP_Mission::Mission_Command& c
         break;
 
     case MAV_CMD_NAV_LAND:                              // MAV ID: 21
-        packet.param1 = cmd.p1;                        // abort target altitude(m)  (plane only)
+        packet.param1 = cmd.precise_p1();                        // abort target altitude(m)  (plane only)
         packet.param4 = cmd.content.location.loiter_ccw ? -1 : 1; // yaw direction, (plane deepstall only)
 #if AP_MISSION_EXTENSIONS_ENABLED
         if (cmd.type_specific_bits & LAND_ZERO_YAW) {
@@ -2038,7 +2181,7 @@ bool AP_Mission::mission_cmd_to_mavlink_int(const AP_Mission::Mission_Command& c
         break;
 
     case MAV_CMD_NAV_TAKEOFF:                           // MAV ID: 22
-        packet.param1 = cmd.p1;                         // minimum pitch (plane only)
+        packet.param1 = cmd.precise_p1();                         // minimum pitch (plane only)
         break;
 
     case MAV_CMD_NAV_CONTINUE_AND_CHANGE_ALT:           // MAV ID: 30
@@ -2049,7 +2192,7 @@ bool AP_Mission::mission_cmd_to_mavlink_int(const AP_Mission::Mission_Command& c
         break;
 
     case MAV_CMD_NAV_LOITER_TO_ALT:                     // MAV ID: 31
-        packet.param2 = cmd.p1;                        // loiter radius(m)
+        packet.param2 = cmd.precise_p1();                        // loiter radius(m)
         if (cmd.content.location.loiter_ccw) {
             packet.param2 = -packet.param2;
         }
@@ -2058,11 +2201,11 @@ bool AP_Mission::mission_cmd_to_mavlink_int(const AP_Mission::Mission_Command& c
 
     case MAV_CMD_NAV_ARC_WAYPOINT: {                    // MAV ID: 36
         const float sign = cmd.content.location.loiter_ccw == 0 ? 1.0 : -1.0; // Mavlink command specifies positiive is CW
-        packet.param1 = float(cmd.p1) * sign;
+        packet.param1 = float(cmd.precise_p1()) * sign;
         break;
     }
     case MAV_CMD_NAV_SPLINE_WAYPOINT:                   // MAV ID: 82
-        packet.param1 = cmd.p1;                         // delay at waypoint in seconds
+        packet.param1 = cmd.precise_p1();                         // delay at waypoint in seconds
         break;
 
     case MAV_CMD_NAV_GUIDED_ENABLE:                     // MAV ID: 92
@@ -2377,6 +2520,15 @@ bool AP_Mission::mission_cmd_to_mavlink_int(const AP_Mission::Mission_Command& c
         return false;
     }
 
+#if AP_MISSION_EXTENSIONS_ENABLED
+    if (cmd.has_extension && (cmd.id == MAV_CMD_NAV_SCRIPT_TIME || cmd.id == MAV_CMD_NAV_ATTITUDE_TIME ||
+                              cmd.id == MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW)) {
+        packet.param1 = cmd.extension.param1;
+        packet.param2 = cmd.extension.param2;
+        packet.param3 = cmd.extension.param3;
+        packet.param4 = cmd.extension.param4;
+    }
+#endif
     // copy location from mavlink to command
     if (stored_in_location(cmd.id)) {
 #if AP_MISSION_EXTENSIONS_ENABLED

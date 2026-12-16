@@ -7481,6 +7481,34 @@ return update()
 
         self.progress("Mission OK")
 
+    def MissionConditionGate(self):
+        """Release the following condition only after crossing a 16-bit gate"""
+        m = mavutil.mavlink
+        items = self.create_simple_relhome_mission([
+            (m.MAV_CMD_NAV_TAKEOFF, 0, 0, 80),
+            (m.MAV_CMD_NAV_WAYPOINT, 600, 0, 80),
+            (m.MAV_CMD_CONDITION_GATE, 1100, 75, 80),
+            (m.MAV_CMD_CONDITION_DELAY, 0, 0, 0, {"p1": 1}),
+            (m.MAV_CMD_NAV_WAYPOINT, 1600, 0, 80),
+            (m.MAV_CMD_NAV_RETURN_TO_LAUNCH, 0, 0, 0),
+        ])
+        items[3].frame = m.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT
+        items[3].param2 = 1
+        self.upload_using_mission_protocol(m.MAV_MISSION_TYPE_MISSION, items)
+        self.reboot_sitl()
+        saved = self.download_using_mission_protocol(m.MAV_MISSION_TYPE_MISSION)[3]
+        expected = (m.MAV_CMD_CONDITION_GATE, 1, items[3].x, items[3].y, 80)
+        if (saved.command, saved.param2, saved.x, saved.y, saved.z) != expected:
+            raise NotAchievedException("Gate did not survive reboot: %s" % saved)
+        self.change_mode("AUTO")
+        self.wait_ready_to_arm()
+        self.arm_vehicle()
+        self.wait_text("Mission: 4 CondDelay", timeout=180)
+        distance = self.distance_to_home()
+        if not 1050 < distance < 1180:
+            raise NotAchievedException("Gate released at %fm from home" % distance)
+        self.fly_home_land_and_disarm(timeout=180)
+
     def WaypointPrecision(self):
         """Verify Plane accepts a waypoint beyond the legacy 255 m limit"""
         target = self.offset_location_ne(self.home_position_as_location(), 1500, 0)
@@ -17001,6 +17029,7 @@ return update, 200
             self.FRSkyD,
             self.DEVO,
             self.loiter_inside_circle,
+            self.MissionConditionGate,
             self.WaypointPrecision,
             self.MAV_CMD_NAV_LOITER_TIME,
             self.MAV_CMD_NAV_LOITER_TURNS,

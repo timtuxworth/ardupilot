@@ -225,7 +225,7 @@ bool AP_Mission_Storage::recover(AP_Int16 &total)
 
 bool AP_Mission_Storage::commit(const Item *items, uint16_t count, AP_Int16 &total)
 {
-    bool multi = false;
+    uint16_t overlay_version = 2;
     Journal header {count, 0, size_bytes(), 0, 0, 0};
     for (uint16_t i = 1; i < count; i++) {
         if (items[i].precise) {
@@ -233,7 +233,7 @@ bool AP_Mission_Storage::commit(const Item *items, uint16_t count, AP_Int16 &tot
                 return false;
             }
             const uint8_t blocks = Extension::blocks(items[i].record.id());
-            multi |= blocks > 1;
+            overlay_version = MAX(overlay_version, Extension::version_for(items[i].record.id()));
             header.extensions += blocks;
         }
     }
@@ -261,7 +261,7 @@ bool AP_Mission_Storage::commit(const Item *items, uint16_t count, AP_Int16 &tot
         Footer footer {};
         if (header.extensions) {
             footer.magic = EXTENSION_MAGIC;
-            footer.version = multi ? EXTENSION_VERSION : 2;
+            footer.version = overlay_version;
             footer.items = count;
             footer.entries = header.extensions;
             footer.mission_crc = crc_crc32(crc_crc32(0, data, header.front()),
