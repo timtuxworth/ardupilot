@@ -9,6 +9,7 @@ import operator
 import os
 import re
 import signal
+import struct
 import time
 
 from pymavlink import mavextra
@@ -7573,16 +7574,12 @@ return update()
         self.progress("Checking downloaded mission is as expected")
         for (loc, radius, turn) in tests:
             downloaded = downloaded_items[ofs]
-            if radius > 255:
-                # ArduPilot only stores % 10
-                radius = radius - radius % 10
             if downloaded.param3 != radius:
                 raise NotAchievedException(
                     "Did not get expected radius for item %u; want=%f got=%f" %
                     (ofs, radius, downloaded.param3))
-            if turn > 0 and turn < 1:
-                # ArduPilot stores fractions in 8 bits (*256) and unpacks it (/256)
-                turn = int(turn*256) / 256.0
+            # Compare at MAVLink float32 precision without legacy rounding.
+            turn = struct.unpack("<f", struct.pack("<f", turn))[0]
             if downloaded.param1 != turn:
                 raise NotAchievedException(
                     "Did not get expected turn for item %u; want=%f got=%f" %
