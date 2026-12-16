@@ -376,6 +376,32 @@ bool Storage::_flash_erase_ok(void)
 
 #endif // STORAGE_USE_FLASH
 
+bool Storage::sync()
+{
+    // _timer_tick uses the same recursive semaphore. Bound retries on IO error.
+    WITH_SEMAPHORE(_timer_sem);
+    for (unsigned n = 0; n <= STORAGE_NUM_LINES; n++) {
+        {
+            WITH_SEMAPHORE(_sem);
+            if (_dirty_mask.empty()) {
+#if STORAGE_USE_POSIX
+                if (_initialisedType == StorageBackend::SDCard) {
+                    return log_fd >= 0 && fsync(log_fd) == 0;
+                }
+#endif
+#if STORAGE_USE_FLASH
+                if (_initialisedType == StorageBackend::Flash) {
+                    return flash_fd >= 0 && fsync(flash_fd) == 0;
+                }
+#endif
+                return _initialisedType == StorageBackend::FRAM;
+            }
+        }
+        _timer_tick();
+    }
+    return false;
+}
+
 /*
   consider storage healthy if we have nothing to write sometime in the
   last 2 seconds

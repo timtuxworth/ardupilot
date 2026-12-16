@@ -413,6 +413,9 @@ void StorageAccess::flush_file(void)
     }
     WITH_SEMAPHORE(file->sem);
 
+    if (file->dirty_mask == 0) {
+        return;
+    }
     if (StorageManager::last_io_failed &&
         now_ms - file->last_io_fail_ms < 2000U) {
         // don't retry too fast
@@ -448,3 +451,24 @@ void StorageAccess::flush_file(void)
 }
 #endif // AP_SDCARD_STORAGE_ENABLED
 
+
+bool StorageAccess::sync() const
+{
+#if AP_SDCARD_STORAGE_ENABLED
+    if (file != nullptr) {
+        WITH_SEMAPHORE(file->sem);
+        while (file->dirty_mask != 0) {
+            const unsigned bit = __builtin_ffsll(file->dirty_mask) - 1;
+            const uint32_t offset = bit * 1024U;
+            const uint32_t len = MIN(1024U, file->bufsize - offset);
+            if (AP::FS().lseek(file->fd, offset, SEEK_SET) != int32_t(offset) ||
+                AP::FS().write(file->fd, file->buffer + offset, len) != int32_t(len)) {
+                return false;
+            }
+            file->dirty_mask &= ~(1ULL << bit);
+        }
+        return AP::FS().fsync(file->fd) == 0;
+    }
+#endif
+    return hal.storage->sync();
+}
