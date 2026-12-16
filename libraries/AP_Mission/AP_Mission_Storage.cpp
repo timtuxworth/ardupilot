@@ -22,6 +22,39 @@ void AP_Mission_Storage::Record::pack(uint16_t command, uint16_t param, const ui
     memcpy(bytes + 5, content, 10);
 }
 
+// Bit 1 is reserved in Packed_Location_Option_Flags. Use it only in
+// wide location records so losing a required p1 cannot silently mean zero.
+static constexpr uint8_t REQUIRED_P1 = 1U << 1;
+
+void AP_Mission_Storage::Record::pack_location16(uint16_t command, uint16_t param, const uint8_t *location)
+{
+    bytes[0] = 1;
+    memcpy(bytes + 1, &command, 2);
+    memcpy(bytes + 3, location, 12);
+    bytes[3] &= ~REQUIRED_P1;
+    if (param != 0) {
+        bytes[3] |= REQUIRED_P1;
+    }
+}
+
+bool AP_Mission_Storage::Record::unpack_location16(uint16_t &param, uint8_t *location, const Extension *extension) const
+{
+    if (bytes[0] != 1 || id() < 256 || ((bytes[3] & REQUIRED_P1) != 0) != (extension != nullptr)) {
+        return false;
+    }
+    param = 0;
+    if (extension != nullptr) {
+        if (!isfinite(extension->param1) || extension->param1 < 1 || extension->param1 > UINT16_MAX ||
+            extension->param1 != floorf(extension->param1)) {
+            return false;
+        }
+        param = uint16_t(extension->param1);
+    }
+    memcpy(location, bytes + 3, 12);
+    location[0] &= ~REQUIRED_P1;
+    return true;
+}
+
 bool AP_Mission_Storage::read(uint32_t index, Record &record) const
 {
 #if AP_MISSION_PAGED_STORAGE
