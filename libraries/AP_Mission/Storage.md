@@ -105,7 +105,7 @@ For example, uploading 1 turn at -370 m on old firmware can leave a prior
 1.5 turns at -375.5 m active on upgrade. CRCs detect changed bytes, not
 user intent. Keep the same storage backend and size across versions. An
 extension is located relative to the end of that area. Changing its size
-can orphan the extension. Writes are not atomic across power loss.
+can orphan the extension. Direct item writes still lack crash recovery.
 
 Run `Tools/autotest/mission_storage_compat.py OLD_PLANE NEW_PLANE` with
 MAVLink 2 enabled. The test launches each executable on SITL instance 71
@@ -114,36 +114,56 @@ in the same temporary directory for each backend. It tests internal and
 also flips a bit in an extension and verifies legacy recovery.
 
 Supply `--previous TURNS_ONLY_PLANE` to also exercise a version 1 overlay.
-Run `Tools/autotest/mission_storage_stress.py NEW_PLANE --steps 150` with
-MAVLink 2 enabled for instance 72. A seeded reference mission is checked
-after every replacement, resize and partial edit. The test kills SITL
-during a full upload, then separately assembles storage images from byte
-prefixes of two writes and boots the real reader. These scenarios cover
-internal storage, a buffered SD file and a paged SD file. They do not
-model physical flash erase failures or SD controller reordering.
+Run `Tools/autotest/mission_storage_stress.py NEW_PLANE --steps 150 --legacy OLD_PLANE`
+with MAVLink 2 enabled. Add a separate run with `--flash-only` for the SITL
+flash emulator. The default instance is 72. The tests use temporary files,
+abrupt process exits at storage barriers, immediate kills before and after
+ACK, and reconstructed torn records. They check both fractional parameters
+and every non-home location after reboot.
 
-### Interrupted upload policy under consideration
+### MAVLink mission replacement in SITL
 
-The CRC binds precision to the current records. A partially received
-mission can have a valid CRC. A torn base record can itself be wrong even
-when the overlay is discarded. Neither case has transactional recovery yet.
+Full waypoint uploads and partial lists are staged in RAM. A partial list
+starts with the current records. Home remains independent. A timeout,
+restart, invalid command or insufficient extension space leaves the old
+mission intact. Staging and encoding can together require roughly twice
+the mission size or more. Allocation failure rejects the upload. The
+synchronous commit holds the mission semaphore. Latency, concurrent
+writers and hardware durability still need evaluation. Direct Lua writes,
+mission.dat uploads and CLEAR_ALL remain outside this transaction.
 
-For SD, stage the full incoming mission separately. Validate, flush and
-verify it before publishing a committed generation. Recovery must retain
-the previous complete generation until publication is durable. Account for
-the legacy file name and separately persisted MIS_TOTAL on downgrade.
+The normal header stays 0x65AE. Only byte two of the version word changes
+during publication. Zero means committed. Values 1 through 253 locate a
+redo journal in 64-byte units from the start of internal mission storage.
+255 selects `mission.stg.redo`. The marker is the commit point for these
+journalled updates. Recovery replays the new mission even if the sender
+never saw an ACK. A missing or invalid journal leaves storage unavailable.
+Legacy firmware clears a pending mission on downgrade. Recover on new
+firmware first if the mission must survive.
 
-For internal storage, first receive into bounded spare RAM when available
-so an interrupted transfer leaves persistent data untouched. A power cut
-during commit still needs a durable undo journal or second copy. Use spare
-space for changed records only when it fits. If neither fits, preserving
-arbitrary old and new missions simultaneously is impossible. A possible
-fallback is to durably mark the mission unavailable before overwriting it
-and publish the count only after successful verification. This requires
-ordered persistent writes and proof that old firmware also sees an empty
-mission after a cut. A RAM-only flag or a marker that old firmware ignores
-cannot provide that guarantee. Reject an update if those guarantees are
-required but unavailable.
+The 16-byte journal header stores the count, extension count, storage
+size, unchanged prefix and suffix lengths in bytes, and a CRC32 over the
+header fields and reconstructed target. The payload contains the changed
+record span and the new extension tail. The internal journal must fit
+outside both generations. When necessary it omits unchanged leading and
+trailing records. SD uses a full redo image. The writer flushes and checks
+the journal before persisting the marker, flushes records before saving
+MIS_TOTAL, then flushes the normal version before acknowledging. Replaying
+the same journal is safe if recovery itself is interrupted. Leftover
+journal data is ignored once the normal version is durable.
+
+**When internal storage cannot hold a journal, recovery may require a
+re-upload.** Marker 254 and a zero count are persisted before overwriting
+any records. A restart with this marker clears the count before restoring
+the normal version. This preserves legacy capacity and prevents a mixed
+mission from being used. Strict old-or-new recovery for arbitrary full
+missions requires additional durable space or rejecting the replacement.
+
+These guarantees assume ordered successful syncs, an intact storage
+mapping and a single-byte marker write. SITL tests do not establish
+physical flash erase behavior, filesystem directory durability, controller
+write ordering or safe main-loop timing. Hardware builds retain the
+existing upload path.
 
 ## Evaluating 14-byte waypoints
 
