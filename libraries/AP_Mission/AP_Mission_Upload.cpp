@@ -107,8 +107,10 @@ bool AP_Mission_Storage::journal_io(uint8_t tag, Journal &header, uint8_t *data,
     const auto valid = [&]() {
         return header.size == size && header.count <= capacity() &&
                header.extensions < MAX(1U, header.count) && FIRST_CMD + header.length() <= size &&
+               uint32_t(header.prefix) + header.suffix <= header.front() &&
+               (!on_sd || (!header.prefix && !header.suffix)) &&
                (on_sd || (pos >= FIRST_CMD + header.front() &&
-                          pos + sizeof(header) + header.length() <= size - header.back()));
+                          pos + sizeof(header) + header.changed() + header.back() <= size - header.back()));
     };
     const Journal expected = header;
     if (on_sd) {
@@ -127,13 +129,20 @@ bool AP_Mission_Storage::journal_io(uint8_t tag, Journal &header, uint8_t *data,
             return false;
         }
     } else {
-        if (save && (!storage.write_block(pos, &header, sizeof(header)) ||
-                     !storage.write_block(pos + sizeof(header), data, header.length()) || !sync())) {
+        const uint32_t start = pos + sizeof(header);
+        if (save && (!valid() || !storage.write_block(pos, &header, sizeof(header)) ||
+                     (header.changed() && !storage.write_block(start, data + header.prefix, header.changed())) ||
+                     (header.back() && !storage.write_block(start + header.changed(), data + header.front(), header.back())) ||
+                     !sync())) {
             return false;
         }
-        if (pos + sizeof(header) > size || !storage.read_block(&header, pos, sizeof(header)) || !valid() ||
+        // Reconstruct the complete target, including unchanged records. Its
+        // checksum also protects against applying a delta to the wrong base.
+        if (start > size || !storage.read_block(&header, pos, sizeof(header)) || !valid() ||
             (save && memcmp(&expected, &header, sizeof(header)) != 0) ||
-            !storage.read_block(data, pos + sizeof(header), header.length())) {
+            (header.front() && !storage.read_block(data, FIRST_CMD, header.front())) ||
+            (header.changed() && !storage.read_block(data + header.prefix, start, header.changed())) ||
+            (header.back() && !storage.read_block(data + header.front(), start + header.changed(), header.back()))) {
             return false;
         }
     }
@@ -149,7 +158,8 @@ static bool save_count(AP_Int16 &total, uint16_t count)
 
 bool AP_Mission_Storage::publish(const Journal &header, const uint8_t *data, AP_Int16 &total)
 {
-    if ((header.front() && !tail_write(size_bytes() - FIRST_CMD, data, header.front())) ||
+    if ((header.changed() && !tail_write(size_bytes() - FIRST_CMD - header.prefix,
+                                         data + header.prefix, header.changed())) ||
         (header.back() && !tail_write(header.back(), data + header.front(), header.back())) ||
         !sync() || !save_count(total, header.count)) {
         return false;
@@ -183,7 +193,7 @@ bool AP_Mission_Storage::recover(AP_Int16 &total)
 
 bool AP_Mission_Storage::commit(const Item *items, uint16_t count, AP_Int16 &total)
 {
-    Journal header {count, 0, size_bytes(), 0};
+    Journal header {count, 0, size_bytes(), 0, 0, 0};
     for (uint16_t i = 1; i < count; i++) {
         if (items[i].precise) {
             if (!items[i].value.valid(items[i].record.id(), EXTENSION_VERSION)) {
@@ -225,13 +235,29 @@ bool AP_Mission_Storage::commit(const Item *items, uint16_t count, AP_Int16 &tot
         }
         memcpy(data + header.length() - sizeof(footer), &footer, sizeof(footer));
     }
-    header.crc = header.checksum(data);
     // Keep the journal outside both generations, including both overlays.
     const uint32_t old_end = 4U + uint32_t(total.get()) * sizeof(Record);
     const uint32_t old_tail = entries ? sizeof(Footer) + entries * sizeof(Entry) : 0;
     const uint32_t slot = (MAX(old_end, FIRST_CMD + header.front()) + ALIGNMENT - 1) / ALIGNMENT;
-    const bool fits = slot < IN_PLACE && slot * ALIGNMENT + sizeof(header) + header.length() <=
-                      header.size - MAX(old_tail, header.back());
+    const uint32_t end = header.size - MAX(old_tail, header.back());
+    const uint32_t cost = slot * ALIGNMENT + sizeof(header) + header.back();
+    if (!on_sd && slot < IN_PLACE && cost <= end && cost + header.front() > end) {
+        // Only spend time looking for a smaller delta when a full copy
+        // would force an in-place update. Preserve whole record boundaries.
+        const auto unchanged = [&](uint32_t offset) {
+            Record record;
+            return storage.read_block(&record, FIRST_CMD + offset, sizeof(record)) &&
+                   memcmp(&record, data + offset, sizeof(record)) == 0;
+        };
+        while (header.changed() && unchanged(header.prefix)) {
+            header.prefix += sizeof(Record);
+        }
+        while (header.changed() && unchanged(header.front() - header.suffix - sizeof(Record))) {
+            header.suffix += sizeof(Record);
+        }
+    }
+    header.crc = header.checksum(data);
+    const bool fits = slot < IN_PLACE && cost + header.changed() <= end;
     const uint8_t tag = on_sd ? SD_FILE : (fits ? slot : IN_PLACE);
     const uint32_t marker = AP_MISSION_EEPROM_VERSION | (uint32_t(tag) << 16);
     const bool ok = sync() && hal.storage->sync() &&

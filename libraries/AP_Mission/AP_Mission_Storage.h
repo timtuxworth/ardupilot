@@ -84,7 +84,10 @@ private:
         uint16_t count;
         uint16_t extensions;
         uint32_t size;
+        uint16_t prefix;
+        uint16_t suffix;
         uint32_t crc;
+        uint32_t changed() const { return front() - prefix - suffix; }
         uint32_t front() const { return count > 1 ? (count - 1U) * sizeof(Record) : 0; }
         uint32_t back() const {
             if (extensions != 0) {
