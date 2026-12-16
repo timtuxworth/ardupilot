@@ -9,7 +9,7 @@
 
 extern const AP_HAL::HAL& hal;
 
-// Only byte two of the version changes. Legacy firmware rejects an
+// Byte two marks pending writes. Legacy firmware rejects an
 // unfinished installation. Values 1..253 locate an internal redo journal.
 static constexpr uint8_t IN_PLACE = 254;
 static constexpr uint8_t SD_FILE = 255;
