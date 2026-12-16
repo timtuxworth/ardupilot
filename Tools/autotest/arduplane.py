@@ -7774,6 +7774,33 @@ return update()
         if self.get_distance(loc, self.get_location()) > 35:
             raise NotAchievedException("Did not land close to home")
 
+    def MissionInternalCapacity(self):
+        """Keep every record in Plane's 16 KiB SITL storage layout"""
+        self.install_example_script_context("mission_spiral.lua")
+        self.context_collect('STATUSTEXT')
+        self.set_parameters({
+            "BRD_SD_MISSION": 0,
+            "SCR_ENABLE": 1,
+            "SCR_VM_I_COUNT": 1000000,
+            "SCR_USER1": 0,
+            "SCR_USER2": 19,
+            "SCR_USER3": -35.36322,
+            "SCR_USER4": 149.16525,
+            "SCR_USER5": 684.13,
+            "SCR_USER6": 0,
+        })
+        self.reboot_sitl()
+        self.wait_text("Loaded spiral mission creator", check_context=True)
+        count = (2506 + 2132 + 5204 - 4) // 15
+        self.set_parameter("SCR_USER1", count + 1)
+        self.wait_text("Failed to create WP %u" % count, check_context=True)
+        self.assert_parameter_value("MIS_TOTAL", count)
+        self.wait_ready_to_arm()
+        self.reboot_sitl()
+        self.assert_parameter_value("MIS_TOTAL", count)
+        self.set_parameter("SCR_USER6", count)
+        self.wait_text("Compared spiral of size %u OK" % count, check_context=True)
+
     def SDCardWPTest(self):
         '''test BRD_SD_MISSION support'''
         spiral_script = "mission_spiral.lua"
@@ -7838,6 +7865,27 @@ return update()
         self.assert_parameter_value("MIS_TOTAL", count)
         self.set_parameter("SCR_USER6", count)
         self.wait_text("Compared spiral of size %u OK" % count, check_context=True)
+
+        # Simulate a newer firmware format. Restore the fixture before
+        # leaving so later tests can use this storage area.
+        with open("mission.stg", "rb") as f:
+            original = f.read()
+        if len(original) != 80 * 1024 or original[:4] != bytes.fromhex("ae650000"):
+            raise NotAchievedException("Unexpected mission size or legacy header")
+        for invalid in (b"NEXT" + original[4:], original[:-32]):
+            try:
+                with open("mission.stg", "wb") as f:
+                    f.write(invalid)
+                self.reboot_sitl()
+                self.assert_parameter_value("MIS_TOTAL", 0)
+                with open("mission.stg", "rb") as f:
+                    if f.read() != invalid:
+                        raise NotAchievedException("Invalid mission was modified")
+            finally:
+                with open("mission.stg", "wb") as f:
+                    f.write(original)
+            self.reboot_sitl()
+            self.assert_parameter_value("MIS_TOTAL", count)
 
         self.context_pop()
         self.wait_ready_to_arm()
@@ -16925,6 +16973,7 @@ return update, 200
             self.MidAirDisarmDisallowed,
             self.AerobaticsScripting,
             self.MANUAL_CONTROL,
+            self.MissionInternalCapacity,
             self.SDCardWPTest,
             self.SagetechMXS,
             self.MAV_CMD_GUIDED_CHANGE_ALTITUDE,
