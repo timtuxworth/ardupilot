@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Round-trip a single Plane SITL storage image across two real firmware binaries."""
+# AP_FLAKE8_CLEAN
+
+import argparse
+import subprocess
+import tempfile
+import time
+
+from contextlib import contextmanager
+from pathlib import Path
+
+from pymavlink import mavutil
+
+
+@contextmanager
+def boot(binary, directory):
+    with subprocess.Popen([binary, "--model", "plane", "--speedup", "5", "-I71",
+                           "--home", "-35.362938,149.165085,585,354"],
+                          cwd=directory, stdout=subprocess.DEVNULL) as proc:
+        try:
+            link = mavutil.mavlink_connection("tcp:127.0.0.1:6470", retries=10, source_system=250)
+            try:
+                if not link.wait_heartbeat(timeout=20):
+                    raise RuntimeError("No heartbeat")
+                if not link.recv_match(type="HEARTBEAT", condition="HEARTBEAT.system_status >= 3", blocking=True, timeout=20):
+                    raise RuntimeError("SITL did not finish booting")
+                yield link
+                # Give SITL's asynchronous parameter and storage writes time to drain.
+                time.sleep(1)
+            finally:
+                link.close()
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
+
+
+def receive(link, types):
+    msg = link.recv_match(type=types, blocking=True, timeout=10)
+    if msg is None:
+        raise RuntimeError("Timeout waiting for %s" % types)
+    return msg
+
+
+def upload(link, turns, radius, offset=0):
+    link.mav.mission_count_send(1, 1, 4)
+    while True:
+        msg = receive(link, ["MISSION_REQUEST", "MISSION_REQUEST_INT", "MISSION_ACK"])
+        if msg.get_type() == "MISSION_ACK":
+            if msg.type != mavutil.mavlink.MAV_MISSION_ACCEPTED:
+                raise RuntimeError(msg)
+            break
+        seq = msg.seq
+        cmd, p1, p3 = [(16, 0, 0), (16, 0, 0), (18, turns, radius), (18, 0.5, 100)][seq]
+        link.mav.mission_item_int_send(1, 1, seq, 3, cmd, 0, 1, p1, 0, p3, 0,
+                                       -353629380 + (offset if seq == 1 else 0), 1491650850, 100)
+
+
+def check(link, turns, radius, offset=0):
+    link.mav.mission_request_list_send(1, 1)
+    count = receive(link, "MISSION_COUNT").count
+    if count != 4:
+        raise RuntimeError("Expected 4 records, got %u" % count)
+    for seq in (1, 2, 3):
+        link.mav.mission_request_int_send(1, 1, seq)
+        item = receive(link, "MISSION_ITEM_INT")
+        if item.seq != seq or item.x != -353629380 + (offset if seq == 1 else 0):
+            raise RuntimeError(item)
+        if seq >= 2:
+            expected = (turns, radius) if seq == 2 else (0.5, 100)
+            if item.command != 18 or (item.param1, item.param3) != expected:
+                raise RuntimeError("Expected %s, received %s" % (expected, item))
+    link.mav.mission_ack_send(1, 1, 0)
+    print("Verified turns=%s radius=%s waypoint offset=%u" % (turns, radius, offset), flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("old", type=Path)
+    parser.add_argument("new", type=Path)
+    args = parser.parse_args()
+    old, new = args.old.resolve(), args.new.resolve()
+    with tempfile.TemporaryDirectory() as directory:
+        with boot(old, directory) as link:
+            upload(link, 3, 1000)
+        with boot(new, directory) as link:
+            check(link, 3, 1000)
+            upload(link, 1.5, -375.5)
+            check(link, 1.5, -375.5)
+        with boot(old, directory) as link:
+            check(link, 1, -370)
+        with boot(new, directory) as link:
+            check(link, 1.5, -375.5)
+        with boot(old, directory) as link:
+            upload(link, 1, -370, 100)
+        with boot(new, directory) as link:
+            check(link, 1, -370, 100)
+
+
+if __name__ == "__main__":
+    main()
