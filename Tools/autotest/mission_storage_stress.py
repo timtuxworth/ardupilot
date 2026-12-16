@@ -103,21 +103,17 @@ def interruption(binary, directory):
     replacement = [HOME, (TIME, 4.25, 110.5), (TURNS, 3.75, -475.5)]
     with boot(binary, directory) as link:
         transfer(link, original)
+    for start, items in [(None, replacement + [HOME]), (1, replacement[1:])]:
+        with boot(binary, directory, cut_power=True) as link:
+            verify(link, original)
+            transfer(link, items, start=start, stop_before=2)
+        with boot(binary, directory) as link:
+            verify(link, original)
     with boot(binary, directory, cut_power=True) as link:
-        verify(link, original)
-        transfer(link, replacement, stop_before=2)
+        transfer(link, replacement)
     with boot(binary, directory) as link:
-        after = download(link)
-        # There is no transaction for an entire upload yet. Report a mixed
-        # result explicitly. A torn extension must never change a different item.
-        mixed = replacement[:2] + original[2:]
-        allowed = [original, replacement, mixed]
-        for items in list(allowed):
-            allowed.append([HOME, (TIME, int(items[1][1]), 1 if items[1][2] > 0 else -1),
-                            (TURNS, int(items[2][1]), int(items[2][2] / 10) * 10)])
-        if after not in allowed:
-            raise RuntimeError("Unexpected state after interruption: %s" % after)
-        print("Interrupted upload recovered %s" % after, flush=True)
+        verify(link, replacement)
+    print("Passed full and partial upload interruptions and immediate post-ACK kill", flush=True)
 
 
 def torn_writes(binary, directory, sd_kb):
@@ -137,20 +133,48 @@ def torn_writes(binary, directory, sd_kb):
     start = base + 4 + 15
     if old[end-18:end-14] != b"LTR1" or old[start] != TIME or old[start+1] != 8 or new[start+1] != 4:
         raise RuntimeError("Unexpected SITL storage layout")
+    # The successful write left its actual redo bytes in the unused gap
+    # or sidecar. Reconstruct cuts before and after the one-byte marker.
     image = bytearray(old)
-    # A cut between the two seconds bytes (8 -> 260) leaves 4. CRC
-    # rejection must remove the precision overlay, but it cannot repair
-    # a torn base record. This characterises the existing limitation.
-    torn = [HOME, (TIME, 4, -1), (TURNS, 2, 370)]
-    legacy = [HOME, (TIME, 260, -1), (TURNS, 2, 370)]
-    for offset, size, expected in [(start, 2, torn), (start, 15, legacy),
-                                   (end-28, 7, legacy), (end-28, 10, legacy),
-                                   (end-18, 15, legacy), (end-18, 18, after)]:
+    tag = 255 if sd_kb else 1
+    if not sd_kb:
+        image[base+64:base+144] = new[base+64:base+144]
+    path.write_bytes(image)
+    with boot(binary, directory) as link:
+        verify(link, before)
+    image[base+2] = tag
+    for offset, size in [(start, 0), (start, 2), (start, 15), (end-28, 7),
+                         (end-28, 10), (end-18, 15), (end-18, 18)]:
         image[offset:offset+size] = new[offset:offset+size]
         path.write_bytes(image)
         with boot(binary, directory) as link:
-            verify(link, expected)
-    print("Passed 5 interrupted writes and 1 complete write", flush=True)
+            verify(link, after)
+        if path.read_bytes()[base:base+4] != old[base:base+4]:
+            raise RuntimeError("Recovery did not publish the legacy version")
+    with boot(binary, directory) as link:
+        verify(link, after)
+    print("Passed pre-commit, 7 redo cuts and repeat reboot", flush=True)
+
+
+def full_internal(binary, directory):
+    # No second copy fits. Legacy firmware must never see a mixture.
+    path = Path(directory) / "eeprom.bin"
+    full = [HOME] * 655
+    with boot(binary, directory, cut_power=True) as link:
+        transfer(link, full)
+    with boot(binary, directory) as link:
+        verify(link, full)
+    image = bytearray(path.read_bytes())
+    image[1280+2] = 254
+    image[1280+19] = TIME
+    path.write_bytes(image)
+    with boot(binary, directory) as link:
+        if download(link) not in ([], [HOME]):
+            raise RuntimeError("Interrupted full-capacity update exposed a mixed mission")
+        transfer(link, [HOME] + EXAMPLES)
+    with boot(binary, directory) as link:
+        verify(link, [HOME] + EXAMPLES)
+    print("Passed maximum capacity, unavailable recovery and re-upload", flush=True)
 
 
 def main():
@@ -173,6 +197,8 @@ def main():
             edit(binary, directory, args.seed, args.steps)
             interruption(binary, directory)
             torn_writes(binary, directory, sd_kb)
+            if not sd_kb:
+                full_internal(binary, directory)
 
 
 if __name__ == "__main__":
