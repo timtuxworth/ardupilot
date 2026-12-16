@@ -49,6 +49,21 @@ version 2 whenever all extensions fit one block. Older prototypes use
 legacy values for the entire overlay if they do not recognise its version,
 including loiters in a mixed version 3 mission.
 
+### Optional location parameters
+
+The command-specific mask in `location_default_mask()` controls both NaN
+acceptance and storage. For opted-in commands, type-specific bits 0 and 1
+encode default parameters 4 and 3 respectively. Packed location bit 1 can
+also encode default parameter 2 on narrow IDs. It remains dedicated to
+required p1 on wide IDs. Never opt in a field that already owns its bit.
+
+WAYPOINT, LOITER_UNLIM, LAND, TAKEOFF and VTOL_TAKEOFF use the parameter 4
+flag. VTOL_LAND also uses parameter 3. ARC_WAYPOINT uses all three flags.
+LAND uses its second type-specific bit for explicit yaw zero, retaining
+the old direction encoding on unmarked records. LOITER_TURNS keeps both
+scaling flags. These defaults need no overlay and do not change which
+parameters the vehicle executes.
+
 ### NAV_WAYPOINT
 
 Plane stores its legacy integer acceptance and pass-by distances in the

@@ -4,6 +4,7 @@
 
 import argparse
 import functools
+import itertools
 import math
 import random
 import tempfile
@@ -252,6 +253,45 @@ def barrier_cuts(binary, directory, sd_kb, flash=False):
         print("Passed no-journal cut and retry flash=%s" % flash, flush=True)
 
 
+def location_defaults(binary, directory, flash):
+    # Exercise every legal zero/NaN combination through the base records.
+    # LOITER_TURNS needs both scaling flags and must decode neither as NaN.
+    rows = []
+    for command, optional in [(WP, (4,)), (M.MAV_CMD_NAV_LOITER_UNLIM, (4,)),
+                              (M.MAV_CMD_NAV_LAND, (4,)), (M.MAV_CMD_NAV_TAKEOFF, (4,)),
+                              (M.MAV_CMD_NAV_VTOL_TAKEOFF, (4,)), (M.MAV_CMD_NAV_VTOL_LAND, (3, 4)),
+                              (M.MAV_CMD_NAV_ARC_WAYPOINT, (2, 3, 4))]:
+        for values in itertools.product((0, math.nan), repeat=len(optional)):
+            params = [90 if command == M.MAV_CMD_NAV_ARC_WAYPOINT else 0, 0, 0, 0]
+            for number, value in zip(optional, values):
+                params[number-1] = value
+            rows.append((command, params))
+    rows.append((TURNS, [0.5, 0, -370, 0]))
+    with boot(binary, directory, flash=flash) as link:
+        link.mav.mission_count_send(1, 1, len(rows)+1)
+        while True:
+            msg = receive(link, ["MISSION_REQUEST", "MISSION_REQUEST_INT", "MISSION_ACK"])
+            if msg.get_type() == "MISSION_ACK":
+                if msg.type != M.MAV_MISSION_ACCEPTED:
+                    raise RuntimeError(msg)
+                break
+            cmd, params = rows[msg.seq-1] if msg.seq else (WP, [0]*4)
+            link.mav.mission_item_int_send(1, 1, msg.seq, 3, cmd, 0, 1, *params, -353629380, 1491650850, 100)
+    with boot(binary, directory, flash=flash) as link:
+        link.mav.mission_request_list_send(1, 1)
+        if receive(link, "MISSION_COUNT").count != len(rows)+1:
+            raise RuntimeError("Default parameter mission truncated")
+        for seq, (cmd, params) in enumerate(rows, 1):
+            link.mav.mission_request_int_send(1, 1, seq)
+            item = receive(link, "MISSION_ITEM_INT")
+            actual = (item.param1, item.param2, item.param3, item.param4)
+            if item.seq != seq or item.command != cmd or any(
+                    a != b and not (math.isnan(a) and math.isnan(b)) for a, b in zip(actual, params)):
+                raise RuntimeError("Expected %s for command %u, got %s" % (params, cmd, item))
+        link.mav.mission_ack_send(1, 1, 0)
+    print("Passed %u location default and loiter flag cases flash=%s" % (len(rows), flash), flush=True)
+
+
 def waypoint_compat(binary, legacy, directory, flash):
     launch = functools.partial(boot, directory=directory, flash=flash)
     # 9842 bytes across three internal segments. Home occupies slot zero.
@@ -347,6 +387,7 @@ def main():
         if not args.legacy:
             parser.error("--waypoints-only requires --legacy")
         with tempfile.TemporaryDirectory() as directory:
+            location_defaults(binary, directory, args.flash_only)
             waypoint_compat(binary, args.legacy.resolve(), directory, args.flash_only)
         return
     if args.flash_only:
