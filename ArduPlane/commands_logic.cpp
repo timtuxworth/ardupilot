@@ -653,10 +653,10 @@ bool Plane::verify_nav_wp(const AP_Mission::Mission_Command& cmd)
     // fly past it for set distance along the line of waypoints
     Location flex_next_WP_loc = next_WP_loc;
 
-    uint8_t cmd_passby = HIGHBYTE(cmd.p1); // distance in meters to pass beyond the wp
-    uint8_t cmd_acceptance_distance = LOWBYTE(cmd.p1); // radius in meters to accept reaching the wp
+    const float cmd_passby = cmd.waypoint_passby_m();
+    const float cmd_acceptance_distance = cmd.waypoint_acceptance_m();
 
-    if (cmd_passby > 0) {
+    if (is_positive(cmd_passby)) {
         const float dist = prev_WP_loc.get_distance(flex_next_WP_loc);
         const float bearing_deg = degrees(prev_WP_loc.get_bearing(flex_next_WP_loc));
 
@@ -677,7 +677,7 @@ bool Plane::verify_nav_wp(const AP_Mission::Mission_Command& cmd)
         auto_state.wp_distance > g.waypoint_max_radius) {
         if (current_loc.past_interval_finish_line(prev_WP_loc, flex_next_WP_loc)) {
             // this is needed to ensure completion of the waypoint
-            if (cmd_passby == 0) {
+            if (is_zero(cmd_passby)) {
                 prev_WP_loc = current_loc;
             }
         }
@@ -685,10 +685,10 @@ bool Plane::verify_nav_wp(const AP_Mission::Mission_Command& cmd)
     }
 
     float acceptance_distance_m = 0; // default to: if overflown - let it fly up to the point
-    if (cmd_acceptance_distance > 0) {
+    if (is_positive(cmd_acceptance_distance)) {
         // allow user to override acceptance radius
         acceptance_distance_m = cmd_acceptance_distance;
-    } else if (cmd_passby == 0) {
+    } else if (is_zero(cmd_passby)) {
         acceptance_distance_m = nav_controller->turn_distance(get_wp_radius(), auto_state.next_turn_angle);
     }
     const float wp_dist = current_loc.get_distance(flex_next_WP_loc);

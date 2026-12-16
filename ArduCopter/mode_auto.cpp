@@ -1657,7 +1657,8 @@ bool ModeAuto::set_next_wp(const AP_Mission::Mission_Command& current_cmd, const
 {
     // Do not add the next WP if the current command includes a delay (p1 > 0).
     // Only MAV_CMD_NAV_WAYPOINT and MAV_CMD_NAV_SPLINE_WAYPOINT use p1 as a delay.
-    if (current_cmd.p1 > 0 && (current_cmd.id == MAV_CMD_NAV_WAYPOINT || current_cmd.id == MAV_CMD_NAV_SPLINE_WAYPOINT)) {
+    if ((current_cmd.id == MAV_CMD_NAV_WAYPOINT || current_cmd.id == MAV_CMD_NAV_SPLINE_WAYPOINT) &&
+        current_cmd.get_loiter_time_ms() > 0) {
         return true;
     }
 
@@ -2348,18 +2349,19 @@ bool ModeAuto::verify_nav_wp(const AP_Mission::Mission_Command& cmd)
         return false;
     }
 
+    const uint32_t hold_ms = cmd.id == MAV_CMD_NAV_WAYPOINT ? cmd.get_loiter_time_ms() : loiter_time_max * 1000U;
     // start timer if necessary
     if (loiter_time == 0) {
         loiter_time = millis();
-        if (loiter_time_max > 0) {
+        if (hold_ms > 0) {
             // play a tone
             AP_Notify::events.waypoint_complete = 1;
         }
     }
 
     // check if timer has run out
-    if (((millis() - loiter_time) / 1000) >= loiter_time_max) {
-        if (loiter_time_max == 0) {
+    if ((millis() - loiter_time) >= hold_ms) {
+        if (hold_ms == 0) {
             // play a tone
             AP_Notify::events.waypoint_complete = 1;
         }
