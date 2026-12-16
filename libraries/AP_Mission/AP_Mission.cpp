@@ -80,6 +80,12 @@ void AP_Mission::init()
         GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Mission storage unavailable");
     }
 
+#if AP_MISSION_LOITER_EXTENSIONS_ENABLED
+    if (_commands_max > 0) {
+        _storage.load_extensions(_cmd_total.get());
+    }
+#endif
+
     // initialize the jump tracking array
     init_jump_tracking();
 
@@ -327,7 +333,11 @@ bool AP_Mission::clear()
 /// trucate - truncate any mission items beyond index
 void AP_Mission::truncate(uint16_t index)
 {
+    WITH_SEMAPHORE(_rsem);
     if ((unsigned)_cmd_total > index) {
+#if AP_MISSION_LOITER_EXTENSIONS_ENABLED
+        _storage.truncate(index);
+#endif
         _cmd_total.set_and_save(index);
         _last_change_time_ms = AP_HAL::millis();
     }
@@ -971,6 +981,12 @@ bool AP_Mission::read_cmd_from_storage(uint16_t index, Mission_Command& cmd) con
         memcpy((void *)&cmd.content, packed_content.bytes, 12);
     }
 
+#if AP_MISSION_LOITER_EXTENSIONS_ENABLED
+    if (cmd.id == MAV_CMD_NAV_LOITER_TURNS &&
+        !_storage.read_loiter(index, cmd.loiter_precision, cmd.have_loiter_precision)) {
+        return false;
+    }
+#endif
     // set command's index to it's position in eeprom
     cmd.index = index;
 
@@ -1049,7 +1065,13 @@ bool AP_Mission::write_cmd_to_storage(uint16_t index, const Mission_Command& cmd
 
     AP_Mission_Storage::Record record;
     record.pack(cmd.id, cmd.p1, packed.bytes);
-    if (!_storage.write(index, record)) {
+#if AP_MISSION_LOITER_EXTENSIONS_ENABLED
+    const auto *loiter = cmd.id == MAV_CMD_NAV_LOITER_TURNS && cmd.have_loiter_precision ? &cmd.loiter_precision : nullptr;
+    const bool stored = _storage.store(index, record, _cmd_total.get(), loiter);
+#else
+    const bool stored = _storage.write(index, record);
+#endif
+    if (!stored) {
         return false;
     }
 
@@ -1243,6 +1265,14 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
         // Radii below 255m are stored in the top 8 bits as an 8-bit integer.
         // Radii above 255m are stored divided by 10 and a bit set in
         // storage so that on retrieval they are multiplied by 10
+#if AP_MISSION_LOITER_EXTENSIONS_ENABLED
+        if (packet.param1 < 0 || packet.param1 > 255) {
+            return MAV_MISSION_INVALID_PARAM1;
+        }
+        if (fabsf(packet.param3) > UINT16_MAX) {
+            return MAV_MISSION_INVALID_PARAM3;
+        }
+#endif
         float param1_stored = packet.param1;
         if (param1_stored > 0 && param1_stored < 1) {
             param1_stored *= 256.0;
@@ -1258,6 +1288,16 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
             cmd.type_specific_bits |= (1U << 0);
         }
         cmd.p1 |= (radius_m<<8);   // store radius in high byte of p1
+#if AP_MISSION_LOITER_EXTENSIONS_ENABLED
+        // Compare the exact MAVLink float representation, including fractions
+        // too small for the legacy quantisation. Keep p1 intact for downgrade.
+        const AP_Mission_Storage::Loiter legacy {cmd.get_loiter_turns(), cmd.get_loiter_radius_m()};
+        const AP_Mission_Storage::Loiter input {packet.param1, abs_radius};
+        if (memcmp(&legacy, &input, sizeof(input)) != 0) {
+            cmd.have_loiter_precision = true;
+            cmd.loiter_precision = {packet.param1, packet.param3};
+        }
+#endif
         cmd.content.location.loiter_ccw = (packet.param3 < 0);
         cmd.content.location.loiter_xtrack = (packet.param4 > 0); // 0 to xtrack from center of waypoint, 1 to xtrack from tangent exit location
     }
@@ -1803,16 +1843,10 @@ bool AP_Mission::mission_cmd_to_mavlink_int(const AP_Mission::Mission_Command& c
         break;
 
     case MAV_CMD_NAV_LOITER_TURNS:                      // MAV ID: 18
-        packet.param1 = LOWBYTE(cmd.p1);                // number of times to circle is held in low byte of p1
-        packet.param3 = HIGHBYTE(cmd.p1);               // radius is held in high byte of p1
+        packet.param1 = cmd.get_loiter_turns();
+        packet.param3 = cmd.get_loiter_radius_m();
         if (cmd.content.location.loiter_ccw) {
             packet.param3 = -packet.param3;
-        }
-        if (cmd.type_specific_bits & (1U<<0)) {
-            packet.param3 *= 10;
-        }
-        if (cmd.type_specific_bits & (1U<<1)) {
-            packet.param1 /= 256.0;
         }
         packet.param4 = cmd.content.location.loiter_xtrack; // 0 to xtrack from center of waypoint, 1 to xtrack from tangent exit location
         break;
