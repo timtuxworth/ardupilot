@@ -1936,7 +1936,7 @@ bool ModeAuto::get_spline_from_cmd(const AP_Mission::Mission_Command& cmd, const
 
     // Only location-bearing commands can be used as the next spline control point.
     AP_Mission::Mission_Command temp_cmd;
-    if (cmd.p1 == 0 &&
+    if (cmd.get_loiter_time_ms() == 0 &&
         mission.get_next_nav_cmd(cmd.index+1, temp_cmd) &&
         AP_Mission::cmd_has_location(temp_cmd.id)) {
         if (!get_loc_from_cmd(temp_cmd, dest_loc, next_dest_loc)) {
@@ -2001,9 +2001,10 @@ void ModeAuto::do_nav_script_time(const AP_Mission::Mission_Command& cmd)
         nav_scripting.id++;
         nav_scripting.start_ms = millis();
         nav_scripting.command = cmd.content.nav_script_time.command;
-        nav_scripting.timeout_s = cmd.content.nav_script_time.timeout_s;
-        nav_scripting.arg1 = cmd.content.nav_script_time.arg1.get();
-        nav_scripting.arg2 = cmd.content.nav_script_time.arg2.get();
+        const float timeout_s = cmd.precise_param(2, cmd.content.nav_script_time.timeout_s);
+        nav_scripting.timeout_ms = uint32_t(ceilf(timeout_s * 1000));
+        nav_scripting.arg1 = cmd.precise_param(3, cmd.content.nav_script_time.arg1.get());
+        nav_scripting.arg2 = cmd.precise_param(4, cmd.content.nav_script_time.arg2.get());
         nav_scripting.arg3 = cmd.content.nav_script_time.arg3;
         nav_scripting.arg4 = cmd.content.nav_script_time.arg4;
         set_submode(SubMode::NAV_SCRIPT_TIME);
@@ -2018,9 +2019,9 @@ void ModeAuto::do_nav_script_time(const AP_Mission::Mission_Command& cmd)
 void ModeAuto::do_nav_attitude_time(const AP_Mission::Mission_Command& cmd)
 {
     // copy command arguments into local structure
-    nav_attitude_time.roll_deg = cmd.content.nav_attitude_time.roll_deg;
-    nav_attitude_time.pitch_deg = cmd.content.nav_attitude_time.pitch_deg;
-    nav_attitude_time.yaw_deg = cmd.content.nav_attitude_time.yaw_deg;
+    nav_attitude_time.roll_deg = cmd.precise_param(2, cmd.content.nav_attitude_time.roll_deg);
+    nav_attitude_time.pitch_deg = cmd.precise_param(3, cmd.content.nav_attitude_time.pitch_deg);
+    nav_attitude_time.yaw_deg = cmd.precise_param(4, cmd.content.nav_attitude_time.yaw_deg);
     nav_attitude_time.climb_rate_ms = cmd.content.nav_attitude_time.climb_rate;
     nav_attitude_time.start_ms = AP_HAL::millis();
     set_submode(SubMode::NAV_ATTITUDE_TIME);
@@ -2349,7 +2350,8 @@ bool ModeAuto::verify_nav_wp(const AP_Mission::Mission_Command& cmd)
         return false;
     }
 
-    const uint32_t hold_ms = cmd.id == MAV_CMD_NAV_WAYPOINT ? cmd.get_loiter_time_ms() : loiter_time_max * 1000U;
+    const uint32_t hold_ms = (cmd.id == MAV_CMD_NAV_WAYPOINT || cmd.id == MAV_CMD_NAV_SPLINE_WAYPOINT) ?
+                             cmd.get_loiter_time_ms() : loiter_time_max * 1000U;
     // start timer if necessary
     if (loiter_time == 0) {
         loiter_time = millis();
@@ -2421,7 +2423,7 @@ bool ModeAuto::verify_spline_wp(const AP_Mission::Mission_Command& cmd)
     }
 
     // check if timer has run out
-    if (((millis() - loiter_time) / 1000) >= loiter_time_max) {
+    if (millis() - loiter_time >= cmd.get_loiter_time_ms()) {
         gcs().send_text(MAV_SEVERITY_INFO, "Reached command #%i",cmd.index);
         return true;
     }
@@ -2458,8 +2460,8 @@ bool ModeAuto::verify_nav_script_time()
 {
     // if done or timeout then return true
     if (nav_scripting.done ||
-        ((nav_scripting.timeout_s > 0) &&
-         (AP_HAL::millis() - nav_scripting.start_ms) > (nav_scripting.timeout_s * 1000))) {
+        ((nav_scripting.timeout_ms > 0) &&
+         (AP_HAL::millis() - nav_scripting.start_ms) > nav_scripting.timeout_ms)) {
         return true;
     }
     return false;
@@ -2469,7 +2471,7 @@ bool ModeAuto::verify_nav_script_time()
 // check if nav_attitude_time command has completed
 bool ModeAuto::verify_nav_attitude_time(const AP_Mission::Mission_Command& cmd)
 {
-    return ((AP_HAL::millis() - nav_attitude_time.start_ms) > (cmd.content.nav_attitude_time.time_sec * 1000));
+    return ((AP_HAL::millis() - nav_attitude_time.start_ms) > uint32_t(roundf(cmd.precise_param(1, cmd.content.nav_attitude_time.time_sec) * 1000)));
 }
 
 // pause - Prevent aircraft from progressing along the track

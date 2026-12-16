@@ -424,7 +424,7 @@ void Plane::do_takeoff(const AP_Mission::Mission_Command& cmd)
     prev_WP_loc = current_loc;
     set_next_WP(cmd.content.location);
     // pitch in deg, airspeed  m/s, throttle %, track WP 1 or 0
-    auto_state.takeoff_pitch_cd        = (int16_t)cmd.p1 * 100;
+    auto_state.takeoff_pitch_cd        = int16_t(MIN(roundf(cmd.precise_p1() * 100), INT16_MAX));
     if (auto_state.takeoff_pitch_cd <= 0) {
         // if the mission doesn't specify a pitch use 4 degrees
         auto_state.takeoff_pitch_cd = 400;
@@ -454,8 +454,8 @@ void Plane::do_land(const AP_Mission::Mission_Command& cmd)
 
     // configure abort altitude and pitch
     // if NAV_LAND has an abort altitude then use it, else use last takeoff, else use 30m
-    if (cmd.p1 > 0) {
-        auto_state.takeoff_altitude_rel_cm = (int16_t)cmd.p1 * 100;
+    if (cmd.precise_p1() > 0) {
+        auto_state.takeoff_altitude_rel_cm = int32_t(roundf(cmd.precise_p1() * 100));
     } else if (auto_state.takeoff_altitude_rel_cm <= 0) {
         auto_state.takeoff_altitude_rel_cm = 3000;
     }
@@ -744,7 +744,7 @@ bool Plane::verify_nav_wp(const AP_Mission::Mission_Command& cmd)
 bool Plane::verify_loiter_unlim(const AP_Mission::Mission_Command &cmd)
 {
     // else use mission radius
-    update_loiter(cmd.p1);
+    update_loiter(cmd.precise_p1());
     return false;
 }
 
@@ -814,7 +814,7 @@ bool Plane::verify_loiter_to_alt(const AP_Mission::Mission_Command &cmd)
 {
     bool result = false;
 
-    update_loiter(cmd.p1);
+    update_loiter(cmd.precise_p1());
 
     // condition_value == 0 means alt has never been reached
     if (condition_value == 0) {
@@ -1269,9 +1269,10 @@ void Plane::do_nav_script_time(const AP_Mission::Mission_Command& cmd)
  */
 bool Plane::verify_nav_script_time(const AP_Mission::Mission_Command& cmd)
 {
-    if (cmd.content.nav_script_time.timeout_s > 0) {
+    const float timeout_s = cmd.precise_param(2, cmd.content.nav_script_time.timeout_s);
+    if (timeout_s > 0) {
         const uint32_t now = AP_HAL::millis();
-        if (now - nav_scripting.start_ms > cmd.content.nav_script_time.timeout_s*1000U) {
+        if (now - nav_scripting.start_ms > uint32_t(ceilf(timeout_s * 1000))) {
             gcs().send_text(MAV_SEVERITY_INFO, "NavScriptTime timed out");
             nav_scripting.enabled = false;
             nav_scripting.rudder_offset_pct = 0;
@@ -1306,11 +1307,12 @@ bool Plane::nav_script_time(uint16_t &id, uint8_t &cmd, float &arg1, float &arg2
         // not in NAV_SCRIPT_TIME
         return false;
     }
-    const auto &c = mission.get_current_nav_cmd().content.nav_script_time;
+    const auto &item = mission.get_current_nav_cmd();
+    const auto &c = item.content.nav_script_time;
     id = nav_scripting.id;
     cmd = c.command;
-    arg1 = c.arg1.get();
-    arg2 = c.arg2.get();
+    arg1 = item.precise_param(3, c.arg1.get());
+    arg2 = item.precise_param(4, c.arg2.get());
     arg3 = c.arg3;
     arg4 = c.arg4;
     return true;
