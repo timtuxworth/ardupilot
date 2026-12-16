@@ -88,6 +88,9 @@ void AP_Mission::init()
         available = _storage.attach_file(AP_MISSION_SDCARD_FILENAME, size_kb, _cmd_total.get());
     }
 #endif
+#if AP_MISSION_ATOMIC_UPLOAD
+    available = available && _storage.recover(_cmd_total);
+#endif
     _commands_max = available && check_eeprom_version() ? _storage.capacity() : 0;
 #if AP_SDCARD_STORAGE_ENABLED
     _failed_sdcard_storage = size_kb > 0 && _commands_max == 0;
@@ -1061,18 +1064,8 @@ bool AP_Mission::stored_in_location(uint16_t id)
     }
 }
 
-/// write_cmd_to_storage - write a command to storage
-///     index is used to calculate the storage location
-///     true is returned if successful
-bool AP_Mission::write_cmd_to_storage(uint16_t index, const Mission_Command& cmd)
+AP_Mission_Storage::Record AP_Mission::pack_record(const Mission_Command &cmd)
 {
-    WITH_SEMAPHORE(_rsem);
-
-    // range check cmd's index
-    if (index >= num_commands_max()) {
-        return false;
-    }
-
     PackedContent packed {};
     if (stored_in_location(cmd.id)) {
         // Location is not PACKED; field-wise copy it:
@@ -1100,6 +1093,23 @@ bool AP_Mission::write_cmd_to_storage(uint16_t index, const Mission_Command& cmd
     } else {
         record.pack(cmd.id, cmd.p1, packed.bytes);
     }
+    return record;
+}
+
+/// write_cmd_to_storage - write a command to storage
+///     index is used to calculate the storage location
+///     true is returned if successful
+bool AP_Mission::write_cmd_to_storage(uint16_t index, const Mission_Command& cmd)
+{
+    WITH_SEMAPHORE(_rsem);
+
+    // range check cmd's index
+    if (index >= num_commands_max()) {
+        return false;
+    }
+
+    const auto record = pack_record(cmd);
+    const bool wide_location = cmd.id >= 256 && stored_in_location(cmd.id);
 #if AP_MISSION_EXTENSIONS_ENABLED
     const AP_Mission_Storage::Extension wide_param {float(cmd.p1), 0};
     const auto *extension = cmd.has_extension ? &cmd.extension : nullptr;

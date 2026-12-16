@@ -8,9 +8,6 @@
 #include <AP_Filesystem/AP_Filesystem.h>
 #endif
 
-static constexpr uint32_t EXTENSION_MAGIC = 0x3152544C; // LTR1
-static constexpr uint16_t EXTENSION_VERSION = 2; // version 1 only stored LOITER_TURNS
-
 static uint32_t extend_crc(uint32_t crc, const void *data, uint32_t len)
 {
     return crc_crc32(crc, static_cast<const uint8_t *>(data), len);
@@ -27,7 +24,7 @@ uint32_t AP_Mission_Storage::size_bytes() const
 }
 
 // Distances are measured backwards from the end of the selected storage area.
-bool AP_Mission_Storage::tail_read(uint32_t distance, void *data, uint16_t len) const
+bool AP_Mission_Storage::tail_read(uint32_t distance, void *data, uint32_t len) const
 {
     if (distance < len || distance > size_bytes()) {
         return false;
@@ -35,13 +32,13 @@ bool AP_Mission_Storage::tail_read(uint32_t distance, void *data, uint16_t len) 
     const int32_t pos = size_bytes() - distance;
 #if AP_MISSION_PAGED_STORAGE
     if (fd >= 0) {
-        return AP::FS().lseek(fd, pos, SEEK_SET) == pos && AP::FS().read(fd, data, len) == len;
+        return AP::FS().lseek(fd, pos, SEEK_SET) == pos && AP::FS().read(fd, data, len) == int32_t(len);
     }
 #endif
     return storage.read_block(data, pos, len);
 }
 
-bool AP_Mission_Storage::tail_write(uint32_t distance, const void *data, uint16_t len)
+bool AP_Mission_Storage::tail_write(uint32_t distance, const void *data, uint32_t len)
 {
     if (distance < len || distance > size_bytes()) {
         return false;
@@ -49,7 +46,7 @@ bool AP_Mission_Storage::tail_write(uint32_t distance, const void *data, uint16_
     const int32_t pos = size_bytes() - distance;
 #if AP_MISSION_PAGED_STORAGE
     if (fd >= 0) {
-        return AP::FS().lseek(fd, pos, SEEK_SET) == pos && AP::FS().write(fd, data, len) == len;
+        return AP::FS().lseek(fd, pos, SEEK_SET) == pos && AP::FS().write(fd, data, len) == int32_t(len);
     }
 #endif
     return storage.write_block(pos, data, len);

@@ -45,12 +45,26 @@ public:
     bool read(uint32_t index, Record &record) const;
     bool write(uint32_t index, const Record &record);
 #if AP_MISSION_EXTENSIONS_ENABLED
+#if AP_MISSION_ATOMIC_UPLOAD
+    struct Item {
+        Record record;
+        Extension value;
+        bool precise;
+    };
+    bool commit(const Item *items, uint16_t count, AP_Int16 &total);
+    bool recover(AP_Int16 &total);
+    static bool pending(uint32_t version) {
+        return (version & 0xFF00FFFFU) == AP_MISSION_EEPROM_VERSION && version != AP_MISSION_EEPROM_VERSION;
+    }
+#endif
     void load_extensions(uint16_t count);
     bool read_extension(uint16_t index, Extension &extension, bool &found) const;
     bool store(uint16_t index, const Record &record, uint16_t count, const Extension *extension);
     void truncate(uint16_t count);
 
 private:
+    static constexpr uint32_t EXTENSION_MAGIC = 0x3152544C; // LTR1
+    static constexpr uint16_t EXTENSION_VERSION = 2; // version 1 only stored LOITER_TURNS
     struct PACKED Footer {
         uint32_t magic;
         uint16_t version;
@@ -65,12 +79,33 @@ private:
     };
     static_assert(sizeof(Extension) == 8, "extension payload must fit one slot");
     static_assert(sizeof(Footer) == 18 && sizeof(Entry) == 10, "extension layout changed");
+#if AP_MISSION_ATOMIC_UPLOAD
+    struct PACKED Journal {
+        uint16_t count;
+        uint16_t extensions;
+        uint32_t size;
+        uint32_t crc;
+        uint32_t front() const { return count > 1 ? (count - 1U) * sizeof(Record) : 0; }
+        uint32_t back() const {
+            if (extensions != 0) {
+                return sizeof(Footer) + extensions * sizeof(Entry);
+            }
+            return 4U + count * sizeof(Record) + sizeof(Footer) <= size ? sizeof(Footer) : 0;
+        }
+        uint32_t length() const { return front() + back(); }
+        uint32_t checksum(const uint8_t *data) const;
+    };
+    bool on_sd;
+    bool sync();
+    bool journal_io(uint8_t tag, Journal &header, uint8_t *data, bool save);
+    bool publish(const Journal &header, const uint8_t *data, AP_Int16 &total);
+#endif
     uint16_t entries;
     uint32_t records_crc;
     uint32_t entries_crc;
     uint32_t size_bytes() const;
-    bool tail_read(uint32_t distance, void *data, uint16_t len) const;
-    bool tail_write(uint32_t distance, const void *data, uint16_t len);
+    bool tail_read(uint32_t distance, void *data, uint32_t len) const;
+    bool tail_write(uint32_t distance, const void *data, uint32_t len);
     bool read_entry(uint16_t slot, Entry &entry) const;
     bool write_entry(uint16_t slot, const Entry &entry);
     bool find_entry(uint16_t index, uint16_t &slot, bool &found) const;
