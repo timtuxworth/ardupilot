@@ -46,7 +46,7 @@ def receive(link, types):
     return msg
 
 
-def upload(link, turns, radius, offset=0):
+def upload(link, turns, radius, offset=0, command=18):
     link.mav.mission_count_send(1, 1, 4)
     while True:
         msg = receive(link, ["MISSION_REQUEST", "MISSION_REQUEST_INT", "MISSION_ACK"])
@@ -55,12 +55,12 @@ def upload(link, turns, radius, offset=0):
                 raise RuntimeError(msg)
             break
         seq = msg.seq
-        cmd, p1, p3 = [(16, 0, 0), (16, 0, 0), (18, turns, radius), (18, 0.5, 100)][seq]
+        cmd, p1, p3 = [(16, 0, 0), (16, 0, 0), (command, turns, radius), (18, 0.5, 100)][seq]
         link.mav.mission_item_int_send(1, 1, seq, 3, cmd, 0, 1, p1, 0, p3, 0,
                                        -353629380 + (offset if seq == 1 else 0), 1491650850, 100)
 
 
-def check(link, turns, radius, offset=0):
+def check(link, turns, radius, offset=0, command=18):
     link.mav.mission_request_list_send(1, 1)
     count = receive(link, "MISSION_COUNT").count
     if count != 4:
@@ -72,13 +72,13 @@ def check(link, turns, radius, offset=0):
             raise RuntimeError(item)
         if seq >= 2:
             expected = (turns, radius) if seq == 2 else (0.5, 100)
-            if item.command != 18 or (item.param1, item.param3) != expected:
+            if item.command != (command if seq == 2 else 18) or (item.param1, item.param3) != expected:
                 raise RuntimeError("Expected %s, received %s" % (expected, item))
     link.mav.mission_ack_send(1, 1, 0)
-    print("Verified turns=%s radius=%s waypoint offset=%u" % (turns, radius, offset), flush=True)
+    print("Verified cmd=%u p1=%s radius=%s offset=%u" % (command, turns, radius, offset), flush=True)
 
 
-def exercise(old, new, sd_kb):
+def exercise(old, new, sd_kb, previous=None):
     print("Testing BRD_SD_MISSION=%u" % sd_kb, flush=True)
     with tempfile.TemporaryDirectory() as directory:
         if sd_kb:
@@ -87,6 +87,11 @@ def exercise(old, new, sd_kb):
                 ack = receive(link, "PARAM_VALUE")
                 if ack.param_id != "BRD_SD_MISSION" or ack.param_value != sd_kb:
                     raise RuntimeError(ack)
+        if previous:
+            with boot(previous, directory) as link:
+                upload(link, 2.25, 303.5)
+            with boot(new, directory) as link:
+                check(link, 2.25, 303.5)
         with boot(old, directory) as link:
             upload(link, 3, 1000)
         with boot(new, directory) as link:
@@ -123,16 +128,30 @@ def exercise(old, new, sd_kb):
             path.write_bytes(data)
             with boot(new, directory) as link:
                 check(link, 2, 1000)
+        timed = mavutil.mavlink.MAV_CMD_NAV_LOITER_TIME
+        with boot(new, directory) as link:
+            upload(link, 8.75, -210.5, command=timed)
+            check(link, 8.75, -210.5, command=timed)
+        with boot(old, directory) as link:
+            check(link, 8, -1, command=timed)
+        with boot(new, directory) as link:
+            check(link, 8.75, -210.5, command=timed)
+        with boot(old, directory) as link:
+            upload(link, 8, -1, 100, command=timed)
+        with boot(new, directory) as link:
+            check(link, 8, -1, 100, command=timed)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("old", type=Path)
     parser.add_argument("new", type=Path)
+    parser.add_argument("--previous", type=Path, help="Optional turns-only prototype binary")
     args = parser.parse_args()
     old, new = args.old.resolve(), args.new.resolve()
-    exercise(old, new, 0)
-    exercise(old, new, 64)
+    previous = args.previous.resolve() if args.previous else None
+    exercise(old, new, 0, previous)
+    exercise(old, new, 64, previous)
 
 
 if __name__ == "__main__":
