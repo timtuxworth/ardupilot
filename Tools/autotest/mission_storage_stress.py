@@ -125,7 +125,7 @@ def torn_writes(binary, directory, sd_kb):
     # extension and footer boundaries. Simulate loss of the remaining bytes.
     path = Path(directory) / ("mission.stg" if sd_kb else "eeprom.bin")
     before = [HOME, (TIME, 8.75, -210.5), (TURNS, 2.5, 375.5)]
-    after = [HOME, (TIME, 4.25, -110.5), before[2]]
+    after = [HOME, (TIME, 260.25, -110.5), before[2]]
     with boot(binary, directory) as link:
         transfer(link, before)
     old = path.read_bytes()
@@ -138,8 +138,12 @@ def torn_writes(binary, directory, sd_kb):
     if old[end-18:end-14] != b"LTR1" or old[start] != TIME or old[start+1] != 8 or new[start+1] != 4:
         raise RuntimeError("Unexpected SITL storage layout")
     image = bytearray(old)
-    legacy = [HOME, (TIME, 4, -1), (TURNS, 2, 370)]
-    for offset, size, expected in [(start, 2, legacy), (start, 15, legacy),
+    # A cut between the two seconds bytes (8 -> 260) leaves 4. CRC
+    # rejection must remove the precision overlay, but it cannot repair
+    # a torn base record. This characterises the existing limitation.
+    torn = [HOME, (TIME, 4, -1), (TURNS, 2, 370)]
+    legacy = [HOME, (TIME, 260, -1), (TURNS, 2, 370)]
+    for offset, size, expected in [(start, 2, torn), (start, 15, legacy),
                                    (end-28, 7, legacy), (end-28, 10, legacy),
                                    (end-18, 15, legacy), (end-18, 18, after)]:
         image[offset:offset+size] = new[offset:offset+size]
