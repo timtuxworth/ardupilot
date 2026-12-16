@@ -7481,6 +7481,27 @@ return update()
 
         self.progress("Mission OK")
 
+    def WaypointPrecision(self):
+        """Verify Plane accepts a waypoint beyond the legacy 255 m limit"""
+        target = self.offset_location_ne(self.home_position_as_location(), 1500, 0)
+        items = self.create_simple_relhome_mission([
+            (mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 80),
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 1500, 0, 80),
+            (mavutil.mavlink.MAV_CMD_NAV_RETURN_TO_LAUNCH, 0, 0, 0),
+        ])
+        items[2].param2 = 500.25
+        self.upload_using_mission_protocol(mavutil.mavlink.MAV_MISSION_TYPE_MISSION, items)
+        self.reboot_sitl()
+        self.change_mode("AUTO")
+        self.wait_ready_to_arm()
+        self.arm_vehicle()
+        self.wait_current_waypoint(2)
+        self.wait_current_waypoint(3, timeout=180)
+        distance = self.get_distance(self.mav.location(), target)
+        if not 420 < distance < 540:
+            raise NotAchievedException("Unexpected acceptance distance %fm" % distance)
+        self.fly_home_land_and_disarm(timeout=180)
+
     def MAV_CMD_NAV_LOITER_TIME(self):
         """Fly a timed orbit at the uploaded radius instead of WP_LOITER_RAD"""
         self.set_parameter("WP_LOITER_RAD", 65)
@@ -16980,6 +17001,7 @@ return update, 200
             self.FRSkyD,
             self.DEVO,
             self.loiter_inside_circle,
+            self.WaypointPrecision,
             self.MAV_CMD_NAV_LOITER_TIME,
             self.MAV_CMD_NAV_LOITER_TURNS,
             self.WatchdogHome,

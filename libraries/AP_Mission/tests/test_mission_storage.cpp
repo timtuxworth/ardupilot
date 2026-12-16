@@ -49,6 +49,46 @@ TEST(MissionStorage, LegacyRecords)
     EXPECT_EQ(memcmp(record.bytes + 5, location, 10), 0);
 }
 
+#if AP_MISSION_EXTENSIONS_ENABLED
+TEST(MissionStorage, WaypointParameters)
+{
+    mavlink_mission_item_int_t item {};
+    item.command = MAV_CMD_NAV_WAYPOINT;
+    item.frame = MAV_FRAME_GLOBAL_RELATIVE_ALT;
+    item.seq = 1;
+    item.param4 = NAN;
+    AP_Mission::Mission_Command cmd {};
+    ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
+    EXPECT_FALSE(cmd.has_extension);
+    mavlink_mission_item_int_t result {};
+    ASSERT_TRUE(AP_Mission::mission_cmd_to_mavlink_int(cmd, result));
+    EXPECT_TRUE(isnan(result.param4));
+
+    item.param1 = 0.75f;
+    item.param2 = 500.25f;
+    item.param3 = 300.5f;
+    item.param4 = -12.5f;
+    ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
+    ASSERT_TRUE(cmd.has_extension);
+    EXPECT_FALSE(cmd.extension.valid(item.command, 2));
+    EXPECT_TRUE(cmd.extension.valid(item.command, 3));
+    EXPECT_EQ(cmd.get_loiter_time_ms(), 750U);
+    EXPECT_FLOAT_EQ(cmd.waypoint_acceptance_m(), item.param2);
+    EXPECT_FLOAT_EQ(cmd.waypoint_passby_m(), item.param3);
+    ASSERT_TRUE(AP_Mission::mission_cmd_to_mavlink_int(cmd, result));
+    EXPECT_FLOAT_EQ(result.param1, item.param1);
+    EXPECT_FLOAT_EQ(result.param2, item.param2);
+    EXPECT_FLOAT_EQ(result.param3, item.param3);
+    EXPECT_FLOAT_EQ(result.param4, item.param4);
+
+    item.param2 = -1;
+    EXPECT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_INVALID_PARAM2);
+    item.param2 = 0;
+    item.param3 = 65536;
+    EXPECT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_INVALID_PARAM3);
+}
+#endif
+
 TEST(MissionStorage, GateNotExecutable)
 {
     mavlink_mission_item_int_t item {};

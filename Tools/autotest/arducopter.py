@@ -1062,6 +1062,21 @@ class AutoTestCopter(vehicle_test_suite.TestSuite):
         self.wait_disarmed(timeout=600)
         self.context_pop()
 
+    def WaypointHoldPrecision(self):
+        """A sub-second hold must stop the vehicle before the next leg"""
+        self.set_message_rate_hz(mavutil.mavlink.MAVLINK_MSG_ID_VFR_HUD, 20)
+        self.start_flying_simple_relhome_mission([
+            (mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 20),
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 60, 0, 20, {"p1": 0.75}),
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 120, 0, 20),
+            (mavutil.mavlink.MAV_CMD_NAV_RETURN_TO_LAUNCH, 0, 0, 0),
+        ])
+        self.wait_current_waypoint(2)
+        self.wait_distance_to_home(57, 62, timeout=45)
+        self.wait_groundspeed(0, 0.5, minimum_duration=0.4, timeout=5)
+        self.wait_current_waypoint(3)
+        self.wait_disarmed()
+
     def WPArcDelay(self):
         '''test arc waypoints after delays'''
         self.set_parameters({
@@ -23832,6 +23847,7 @@ class AutoTestCopter(vehicle_test_suite.TestSuite):
         ret.extend([
             self.SetModesViaModeSwitch,
             self.WPArcs2,
+            self.WaypointHoldPrecision,
             self.WPArcDelay,
             self.WPArcSplineDefinedStart,
             self.BatteryFailsafeBrakeLandNoGPS,
