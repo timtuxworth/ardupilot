@@ -460,12 +460,30 @@ public:
             return LOWBYTE(p1) * ((type_specific_bits & 2U) ? 1.0f / 256 : 1.0f);
         }
 
+        float get_loiter_time_s() const {
+#if AP_MISSION_EXTENSIONS_ENABLED
+            if (has_extension) {
+                return extension.param1;
+            }
+#endif
+            return p1;
+        }
+
+        uint32_t get_loiter_time_ms() const {
+            const float seconds = get_loiter_time_s();
+            const uint32_t whole = uint32_t(seconds);
+            return whole * 1000U + uint32_t(roundf((seconds - whole) * 1000.0f));
+        }
+
         float get_loiter_radius_m() const {
 #if AP_MISSION_EXTENSIONS_ENABLED
             if (has_extension) {
                 return fabsf(extension.param3);
             }
 #endif
+            if (id == MAV_CMD_NAV_LOITER_TIME) {
+                return 0; // use configured radius for old records
+            }
             return HIGHBYTE(p1) * ((id == MAV_CMD_NAV_LOITER_TURNS && (type_specific_bits & 1U)) ? 10 : 1);
         }
 

@@ -733,10 +733,10 @@ bool ModeAuto::do_nav_wp(const AP_Mission::Mission_Command& cmd, bool always_sto
     Location cmdloc = cmd.content.location;
     cmdloc.sanitize(rover.current_loc);
 
-    // delayed stored in p1 in seconds
-    loiter_duration = ((int16_t) cmd.p1 < 0) ? 0 : cmd.p1;
+    loiter_duration_ms = cmd.id == MAV_CMD_NAV_LOITER_TIME ? cmd.get_loiter_time_ms() :
+                         ((int16_t)cmd.p1 < 0 ? 0U : cmd.p1 * 1000U);
     loiter_start_time = 0;
-    if (loiter_duration > 0) {
+    if (loiter_duration_ms > 0) {
         always_stop_at_destination = true;
     }
 
@@ -835,11 +835,11 @@ bool ModeAuto::verify_nav_wp(const AP_Mission::Mission_Command& cmd)
         previously_reached_wp = true;
 
         // check if we are loitering at this waypoint - the message sent to the GCS is different
-        if (loiter_duration > 0) {
+        if (loiter_duration_ms > 0) {
             // send message including loiter time
             GCS_SEND_TEXT(MAV_SEVERITY_INFO, "Reached waypoint #%u. Loiter for %u seconds",
                             (unsigned int)cmd.index,
-                            (unsigned int)loiter_duration);
+                            (unsigned int)(loiter_duration_ms / 1000U));
             // record the current time i.e. start timer
             loiter_start_time = millis();
         } else {
@@ -849,10 +849,10 @@ bool ModeAuto::verify_nav_wp(const AP_Mission::Mission_Command& cmd)
     }
 
     // Check if we have loitered long enough
-    if (loiter_duration == 0) {
+    if (loiter_duration_ms == 0) {
         return true;
     } else {
-        return (((millis() - loiter_start_time) / 1000) >= loiter_duration);
+        return millis() - loiter_start_time >= loiter_duration_ms;
     }
 }
 
