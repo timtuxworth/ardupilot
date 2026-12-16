@@ -63,23 +63,18 @@ HAL_Semaphore AP_Mission::_rsem;
 /// init - initialises this library including checks the version in eeprom matches this library
 void AP_Mission::init()
 {
+    bool available = true;
 #if AP_SDCARD_STORAGE_ENABLED
-    // check for extra storage on microsd
-    const auto *bc = AP::boardConfig();
-    if (bc != nullptr) {
-        const auto size_kb = bc->get_sdcard_mission_kb();
-        if (size_kb > 0) {
-            _failed_sdcard_storage = !_storage.attach_file(AP_MISSION_SDCARD_FILENAME, size_kb, _cmd_total.get());
-        }
+    const uint16_t size_kb = AP_BoardConfig::get_sdcard_mission_kb();
+    if (size_kb > 0) {
+        available = _storage.attach_file(AP_MISSION_SDCARD_FILENAME, size_kb, _cmd_total.get());
     }
-    if (!_failed_sdcard_storage)
 #endif
-    {
-        if (check_eeprom_version()) {
-            _commands_max = _storage.capacity();
-        }
-    }
-    if (_commands_max == 0 || _cmd_total.get() > _commands_max) {
+    _commands_max = available && check_eeprom_version() ? _storage.capacity() : 0;
+#if AP_SDCARD_STORAGE_ENABLED
+    _failed_sdcard_storage = size_kb > 0 && _commands_max == 0;
+#endif
+    if (_commands_max == 0 || _cmd_total.get() < 0 || _cmd_total.get() > _commands_max) {
         // Leave the saved count intact so restoring the file or firmware works.
         _cmd_total.set(0);
         GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Mission storage unavailable");
@@ -575,8 +570,7 @@ bool AP_Mission::replace_cmd(uint16_t index, const Mission_Command& cmd)
 
     // Writing index zero is not allowed, it must be home
     if (index == 0) {
-        // Really should be returning false in this case, but in order to not break things we return true
-        return true;
+        return _cmd_total > 0;
     }
 
     // attempt to write the command to storage
@@ -830,8 +824,7 @@ bool AP_Mission::set_item(uint16_t index, mavlink_mission_item_int_t& src_packet
         if (_cmd_total < 1) {
             write_home_to_storage();
         }
-        // Really should be returning false in this case, but in order to not break things we return true
-        return true;
+        return _cmd_total > 0;
     }
 
     // A request to set the 'next' item after the end is how we add an extra
