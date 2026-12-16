@@ -930,8 +930,7 @@ private:
     void increment_jump_times_run(Mission_Command& cmd, jump_tracking_array_t &jump_state);
 
     /// check_eeprom_version - checks version of missions stored in eeprom matches this library
-    /// command list will be cleared if they do not match
-    void check_eeprom_version();
+    bool check_eeprom_version();
 
     // check if command is a landing type command.  Asside the obvious, MAV_CMD_DO_PARACHUTE is considered a type of landing
     bool is_landing_type_cmd(uint16_t id) const;
