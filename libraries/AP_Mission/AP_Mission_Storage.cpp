@@ -128,6 +128,9 @@ bool AP_Mission_Storage::set_version(uint32_t version)
 #if AP_SDCARD_STORAGE_ENABLED
 bool AP_Mission_Storage::attach_file(const char *path, uint16_t kb, uint16_t count)
 {
+#if AP_MISSION_ATOMIC_UPLOAD
+    on_sd = true;
+#endif
     if (kb <= 64) {
         return storage.attach_file(path, kb);
     }
@@ -173,7 +176,11 @@ bool AP_Mission_Storage::prepare_file(int file, uint32_t size, uint16_t count)
         uint32_t version;
         if (uint32_t(length) < required || fs.lseek(file, 0, SEEK_SET) != 0 ||
             fs.read(file, &version, sizeof(version)) != sizeof(version) ||
-            version != AP_MISSION_EEPROM_VERSION) {
+            (version != AP_MISSION_EEPROM_VERSION
+#if AP_MISSION_ATOMIC_UPLOAD
+             && !pending(version)
+#endif
+            )) {
             return false;
         }
     } else if (required > storage.size()) {

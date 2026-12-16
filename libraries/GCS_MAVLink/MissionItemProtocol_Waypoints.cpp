@@ -44,7 +44,11 @@ MAV_MISSION_RESULT MissionItemProtocol_Waypoints::append_item(const mavlink_miss
         }
     }
 
+#if AP_MISSION_ATOMIC_UPLOAD
+    if (!mission.stage_cmd(cmd)) {
+#else
     if (!mission.add_cmd(cmd)) {
+#endif
         return MAV_MISSION_ERROR;
     }
     return MAV_MISSION_ACCEPTED;
@@ -57,6 +61,11 @@ bool MissionItemProtocol_Waypoints::clear_all_items()
 
 MAV_MISSION_RESULT MissionItemProtocol_Waypoints::complete(const GCS_MAVLINK &_link)
 {
+#if AP_MISSION_ATOMIC_UPLOAD
+    if (!mission.commit_upload()) {
+        return MAV_MISSION_ERROR;
+    }
+#endif
     _link.send_text(MAV_SEVERITY_INFO, "Flight plan received");
 #if HAL_LOGGING_ENABLED
     AP::logger().Write_EntireMission();
@@ -92,6 +101,11 @@ MAV_MISSION_RESULT MissionItemProtocol_Waypoints::get_item(uint16_t seq, mavlink
 }
 
 uint16_t MissionItemProtocol_Waypoints::item_count() const {
+#if AP_MISSION_ATOMIC_UPLOAD
+    if (receiving) {
+        return mission.upload_count();
+    }
+#endif
     return mission.num_commands();
 }
 
@@ -114,7 +128,11 @@ MAV_MISSION_RESULT MissionItemProtocol_Waypoints::replace_item(const mavlink_mis
             return MAV_MISSION_ERROR;
         }
     }
+#if AP_MISSION_ATOMIC_UPLOAD
+    if (!mission.stage_cmd(cmd)) {
+#else
     if (!mission.replace_cmd(cmd.index, cmd)) {
+#endif
         return MAV_MISSION_ERROR;
     }
     return MAV_MISSION_ACCEPTED;
@@ -127,8 +145,26 @@ void MissionItemProtocol_Waypoints::timeout()
 
 void MissionItemProtocol_Waypoints::truncate(const mavlink_mission_count_t &packet)
 {
-    // new mission arriving, truncate mission to be the same length
+#if !AP_MISSION_ATOMIC_UPLOAD
     mission.truncate(packet.count);
+#endif
 }
+
+#if AP_MISSION_ATOMIC_UPLOAD
+MAV_MISSION_RESULT MissionItemProtocol_Waypoints::allocate_receive_resources(uint16_t count)
+{
+    return mission.begin_upload(count, false) ? MAV_MISSION_ACCEPTED : MAV_MISSION_NO_SPACE;
+}
+
+MAV_MISSION_RESULT MissionItemProtocol_Waypoints::allocate_update_resources()
+{
+    return mission.begin_upload(mission.num_commands(), true) ? MAV_MISSION_ACCEPTED : MAV_MISSION_NO_SPACE;
+}
+
+void MissionItemProtocol_Waypoints::free_upload_resources()
+{
+    mission.cancel_upload();
+}
+#endif
 
 #endif  // HAL_GCS_ENABLED && AP_MISSION_ENABLED
