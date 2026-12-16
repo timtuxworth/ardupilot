@@ -1,0 +1,245 @@
+#include "AP_Mission_config.h"
+
+#if AP_MISSION_ENABLED && AP_MISSION_ATOMIC_UPLOAD
+#include "AP_Mission.h"
+#include <AP_Filesystem/AP_Filesystem.h>
+#include <AP_Math/crc.h>
+#include <GCS_MAVLink/GCS.h>
+
+extern const AP_HAL::HAL& hal;
+
+// Only byte two of the version changes. Legacy firmware rejects an
+// unfinished installation. Values 1..253 locate an internal redo journal.
+static constexpr uint8_t IN_PLACE = 254;
+static constexpr uint8_t SD_FILE = 255;
+static constexpr uint32_t ALIGNMENT = 64;
+static constexpr uint32_t FIRST_CMD = 4 + AP_MISSION_EEPROM_COMMAND_SIZE;
+
+bool AP_Mission::begin_upload(uint16_t count, bool partial)
+{
+    WITH_SEMAPHORE(_rsem);
+    if (upload != nullptr || !_commands_max || count > _commands_max) {
+        return false;
+    }
+    upload_limit = count + unsigned(partial && count < _commands_max);
+    upload = NEW_NOTHROW AP_Mission_Storage::Item[MAX(1U, upload_limit)];
+    if (upload == nullptr) {
+        return false;
+    }
+    upload_size = partial ? count : 0;
+    for (uint16_t i = 1; i < upload_size; i++) {
+        auto &item = upload[i];
+        if (!_storage.read(i, item.record) || !_storage.read_extension(i, item.value, item.precise)) {
+            cancel_upload();
+            return false;
+        }
+    }
+    return true;
+}
+
+bool AP_Mission::stage_cmd(const Mission_Command &cmd)
+{
+    const uint16_t i = cmd.index;
+    if (!upload || i > upload_size || i >= upload_limit) {
+        return false;
+    }
+    if (i != 0) {
+        auto &item = upload[i];
+        item.record = pack_record(cmd);
+        item.precise = cmd.has_extension;
+        if (item.precise) {
+            item.value = cmd.extension;
+        }
+    }
+    if (i == upload_size) {
+        upload_size++;
+    }
+    return true;
+}
+
+void AP_Mission::cancel_upload()
+{
+    delete[] upload;
+    upload = nullptr;
+    upload_size = 0;
+}
+
+bool AP_Mission::commit_upload()
+{
+    WITH_SEMAPHORE(_rsem);
+    if (!upload || !_storage.commit(upload, upload_size, _cmd_total)) {
+        uint32_t version;
+        if (!_storage.read_version(version) || version != AP_MISSION_EEPROM_VERSION) {
+            _commands_max = 0;
+            _cmd_total.set(0);
+            GCS_SEND_TEXT(MAV_SEVERITY_ERROR, "Mission commit failed, reboot required");
+        }
+        return false;
+    }
+    _storage.load_extensions(upload_size);
+    _last_change_time_ms = AP_HAL::millis();
+    return true;
+}
+
+bool AP_Mission_Storage::sync()
+{
+#if AP_MISSION_PAGED_STORAGE
+    if (fd >= 0) {
+        first = UINT32_MAX;
+        return AP::FS().fsync(fd) == 0;
+    }
+#endif
+    return storage.sync();
+}
+
+uint32_t AP_Mission_Storage::Journal::checksum(const uint8_t *data) const
+{
+    const uint32_t seed = crc_crc32(0, reinterpret_cast<const uint8_t *>(this), offsetof(Journal, crc));
+    return crc_crc32(seed, data, length());
+}
+
+// Read back the durable journal before marking the live image pending.
+// The caller allocates a full storage-sized buffer for recovery.
+bool AP_Mission_Storage::journal_io(uint8_t tag, Journal &header, uint8_t *data, bool save)
+{
+    const uint32_t pos = tag * ALIGNMENT;
+    const uint32_t size = size_bytes();
+    const auto valid = [&]() {
+        return header.size == size && header.count <= capacity() &&
+               header.extensions < MAX(1U, header.count) && FIRST_CMD + header.length() <= size &&
+               (on_sd || (pos >= FIRST_CMD + header.front() &&
+                          pos + sizeof(header) + header.length() <= size - header.back()));
+    };
+    const Journal expected = header;
+    if (on_sd) {
+        auto &fs = AP::FS();
+        const int file = fs.open(AP_MISSION_SDCARD_FILENAME ".redo", save ? O_RDWR | O_CREAT | O_TRUNC : O_RDONLY);
+        if (file < 0) {
+            return false;
+        }
+        const bool ok = (!save || (fs.write(file, &header, sizeof(header)) == sizeof(header) &&
+                                   fs.write(file, data, header.length()) == int32_t(header.length()) &&
+                                   fs.fsync(file) == 0 && fs.lseek(file, 0, SEEK_SET) == 0)) &&
+                        fs.read(file, &header, sizeof(header)) == sizeof(header) && valid() &&
+                        (!save || memcmp(&expected, &header, sizeof(header)) == 0) &&
+                        fs.read(file, data, header.length()) == int32_t(header.length());
+        if (fs.close(file) != 0 || !ok) {
+            return false;
+        }
+    } else {
+        if (save && (!storage.write_block(pos, &header, sizeof(header)) ||
+                     !storage.write_block(pos + sizeof(header), data, header.length()) || !sync())) {
+            return false;
+        }
+        if (pos + sizeof(header) > size || !storage.read_block(&header, pos, sizeof(header)) || !valid() ||
+            (save && memcmp(&expected, &header, sizeof(header)) != 0) ||
+            !storage.read_block(data, pos + sizeof(header), header.length())) {
+            return false;
+        }
+    }
+    return header.crc == header.checksum(data);
+}
+
+static bool save_count(AP_Int16 &total, uint16_t count)
+{
+    total.set(count);
+    total.save_sync(true, false);
+    return hal.storage->sync() && total.load() && total.get() == count;
+}
+
+bool AP_Mission_Storage::publish(const Journal &header, const uint8_t *data, AP_Int16 &total)
+{
+    if ((header.front() && !tail_write(size_bytes() - FIRST_CMD, data, header.front())) ||
+        (header.back() && !tail_write(header.back(), data + header.front(), header.back())) ||
+        !sync() || !save_count(total, header.count)) {
+        return false;
+    }
+    return set_version(AP_MISSION_EEPROM_VERSION) && sync();
+}
+
+bool AP_Mission_Storage::recover(AP_Int16 &total)
+{
+    uint32_t version;
+    if (!read_version(version)) {
+        return false;
+    }
+    if (!pending(version)) {
+        return true;
+    }
+    const uint8_t tag = version >> 16;
+    if (tag == IN_PLACE && !on_sd) {
+        GCS_SEND_TEXT(MAV_SEVERITY_ERROR, "Mission interrupted, re-upload required");
+        return save_count(total, 0) && set_version(AP_MISSION_EEPROM_VERSION) && sync();
+    }
+    if ((tag == SD_FILE) != on_sd) {
+        return false;
+    }
+    Journal header {};
+    auto *data = NEW_NOTHROW uint8_t[size_bytes()];
+    const bool ok = data && journal_io(tag, header, data, false) && publish(header, data, total);
+    delete[] data;
+    return ok;
+}
+
+bool AP_Mission_Storage::commit(const Item *items, uint16_t count, AP_Int16 &total)
+{
+    Journal header {count, 0, size_bytes(), 0};
+    for (uint16_t i = 1; i < count; i++) {
+        if (items[i].precise) {
+            if (!items[i].value.valid(items[i].record.id(), EXTENSION_VERSION)) {
+                return false;
+            }
+            header.extensions++;
+        }
+    }
+    if (FIRST_CMD + header.length() > header.size) {
+        return false;
+    }
+    auto *data = NEW_NOTHROW uint8_t[MAX(1U, header.length())];
+    if (!data) {
+        return false;
+    }
+    uint32_t cursor = 0;
+    uint32_t crc = 0;
+    for (uint16_t i = 1; i < count; i++) {
+        memcpy(data + (i - 1U) * sizeof(Record), &items[i].record, sizeof(Record));
+        if (items[i].precise) {
+            Entry entry;
+            entry.index = i;
+            memcpy(entry.payload, &items[i].value, sizeof(entry.payload));
+            cursor += sizeof(entry);
+            memcpy(data + header.length() - cursor - sizeof(Footer), &entry, sizeof(entry));
+            crc = crc_crc32(crc, reinterpret_cast<const uint8_t *>(&entry), sizeof(entry));
+        }
+    }
+    if (header.back()) {
+        Footer footer {};
+        if (header.extensions) {
+            footer.magic = EXTENSION_MAGIC;
+            footer.version = EXTENSION_VERSION;
+            footer.items = count;
+            footer.entries = header.extensions;
+            footer.mission_crc = crc_crc32(crc_crc32(0, data, header.front()),
+                                          reinterpret_cast<const uint8_t *>(&count), sizeof(count));
+            footer.crc = crc_crc32(crc, reinterpret_cast<const uint8_t *>(&footer), offsetof(Footer, crc));
+        }
+        memcpy(data + header.length() - sizeof(footer), &footer, sizeof(footer));
+    }
+    header.crc = header.checksum(data);
+    // Keep the journal outside both generations, including both overlays.
+    const uint32_t old_end = 4U + uint32_t(total.get()) * sizeof(Record);
+    const uint32_t old_tail = entries ? sizeof(Footer) + entries * sizeof(Entry) : 0;
+    const uint32_t slot = (MAX(old_end, FIRST_CMD + header.front()) + ALIGNMENT - 1) / ALIGNMENT;
+    const bool fits = slot < IN_PLACE && slot * ALIGNMENT + sizeof(header) + header.length() <=
+                      header.size - MAX(old_tail, header.back());
+    const uint8_t tag = on_sd ? SD_FILE : (fits ? slot : IN_PLACE);
+    const uint32_t marker = AP_MISSION_EEPROM_VERSION | (uint32_t(tag) << 16);
+    const bool ok = sync() && hal.storage->sync() &&
+                    (tag == IN_PLACE || journal_io(tag, header, data, true)) &&
+                    set_version(marker) && sync() &&
+                    (tag != IN_PLACE || save_count(total, 0)) &&
+                    publish(header, data, total);
+    delete[] data;
+    return ok;
+}
+#endif // AP_MISSION_ENABLED && AP_MISSION_ATOMIC_UPLOAD

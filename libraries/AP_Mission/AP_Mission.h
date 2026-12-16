@@ -562,6 +562,14 @@ public:
         return _cmd_total;
     }
 
+#if AP_MISSION_ATOMIC_UPLOAD
+    bool begin_upload(uint16_t count, bool partial);
+    bool stage_cmd(const Mission_Command &cmd);
+    bool commit_upload();
+    void cancel_upload();
+    uint16_t upload_count() const { return upload_size; }
+#endif
+
     /// num_commands_max - returns maximum number of commands that can be stored
     uint16_t num_commands_max() const {
         return _commands_max;
@@ -863,6 +871,12 @@ private:
     static AP_Mission *_singleton;
 
     static AP_Mission_Storage _storage;
+    static AP_Mission_Storage::Record pack_record(const Mission_Command &cmd);
+#if AP_MISSION_ATOMIC_UPLOAD
+    AP_Mission_Storage::Item *upload;
+    uint16_t upload_size;
+    uint16_t upload_limit;
+#endif
 
     static bool stored_in_location(uint16_t id);
 
