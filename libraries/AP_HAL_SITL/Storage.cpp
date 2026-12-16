@@ -378,6 +378,16 @@ bool Storage::_flash_erase_ok(void)
 
 bool Storage::sync()
 {
+    // Fault injection for restart tests. Exit without normal teardown
+    // immediately after the requested successful durability barrier.
+    static unsigned barriers;
+    const auto persisted = []() {
+        const char *cut = getenv("SITL_STORAGE_CUT_AFTER");
+        if (cut && ++barriers == strtoul(cut, nullptr, 10)) {
+            _exit(86);
+        }
+        return true;
+    };
     // _timer_tick uses the same recursive semaphore. Bound retries on IO error.
     WITH_SEMAPHORE(_timer_sem);
     for (unsigned n = 0; n <= STORAGE_NUM_LINES; n++) {
@@ -386,15 +396,15 @@ bool Storage::sync()
             if (_dirty_mask.empty()) {
 #if STORAGE_USE_POSIX
                 if (_initialisedType == StorageBackend::SDCard) {
-                    return log_fd >= 0 && fsync(log_fd) == 0;
+                    return log_fd >= 0 && fsync(log_fd) == 0 && persisted();
                 }
 #endif
 #if STORAGE_USE_FLASH
                 if (_initialisedType == StorageBackend::Flash) {
-                    return flash_fd >= 0 && fsync(flash_fd) == 0;
+                    return flash_fd >= 0 && fsync(flash_fd) == 0 && persisted();
                 }
 #endif
-                return _initialisedType == StorageBackend::FRAM;
+                return _initialisedType == StorageBackend::FRAM && persisted();
             }
         }
         _timer_tick();
