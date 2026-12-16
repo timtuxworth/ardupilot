@@ -446,24 +446,24 @@ public:
         bool operator ==(const Mission_Command &b) const { return (memcmp(this, &b, sizeof(Mission_Command)) == 0); }
         bool operator !=(const Mission_Command &b) const { return !operator==(b); }
 
-#if AP_MISSION_LOITER_EXTENSIONS_ENABLED
-        bool have_loiter_precision;
-        AP_Mission_Storage::Loiter loiter_precision;
+#if AP_MISSION_EXTENSIONS_ENABLED
+        bool has_extension;
+        AP_Mission_Storage::Extension extension;
 #endif
 
         float get_loiter_turns() const {
-#if AP_MISSION_LOITER_EXTENSIONS_ENABLED
-            if (have_loiter_precision) {
-                return loiter_precision.turns;
+#if AP_MISSION_EXTENSIONS_ENABLED
+            if (has_extension) {
+                return extension.param1;
             }
 #endif
             return LOWBYTE(p1) * ((type_specific_bits & 2U) ? 1.0f / 256 : 1.0f);
         }
 
         float get_loiter_radius_m() const {
-#if AP_MISSION_LOITER_EXTENSIONS_ENABLED
-            if (have_loiter_precision) {
-                return fabsf(loiter_precision.radius_m);
+#if AP_MISSION_EXTENSIONS_ENABLED
+            if (has_extension) {
+                return fabsf(extension.param3);
             }
 #endif
             return HIGHBYTE(p1) * ((id == MAV_CMD_NAV_LOITER_TURNS && (type_specific_bits & 1U)) ? 10 : 1);
