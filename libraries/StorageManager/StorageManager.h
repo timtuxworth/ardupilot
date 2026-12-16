@@ -116,6 +116,8 @@ public:
     // copy from one storage area to another
     bool copy_area(const StorageAccess &source) const;
 
+    bool sync() const;
+
     // attach a storage file from microSD
     bool attach_file(const char *fname, uint16_t size_kbyte);
 
