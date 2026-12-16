@@ -1424,13 +1424,14 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
 
     case MAV_CMD_NAV_LAND:                              // MAV ID: 21
         cmd.p1 = packet.param1;                         // abort target altitude(m)  (plane only)
-#if AP_MISSION_EXTENSIONS_ENABLED
-        // Without this bit legacy LAND always decodes a non-negative yaw as +1.
-        if (is_zero(packet.param4)) {
-            cmd.type_specific_bits |= LAND_ZERO_YAW;
-        }
-#endif
         if (!isnan(packet.param4)) {
+#if AP_MISSION_EXTENSIONS_ENABLED
+            // Legacy LAND decodes every non-negative yaw as +1. Never
+            // compare an optional NaN with zero when FP traps are enabled.
+            if (is_zero(packet.param4)) {
+                cmd.type_specific_bits |= LAND_ZERO_YAW;
+            }
+#endif
             cmd.content.location.loiter_ccw = is_negative(packet.param4); // yaw direction, (plane deepstall only)
         }
         break;
