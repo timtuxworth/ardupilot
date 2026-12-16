@@ -28,9 +28,9 @@ TEST(MissionStorage, LocationWithWideID)
 
     record.pack_location16(MAV_CMD_CONDITION_GATE, UINT16_MAX, location);
     EXPECT_FALSE(record.unpack_location16(param, result, nullptr));
-    const Extension invalid {1.5f, 0};
+    const Extension invalid {1.5f, 0, 0, 0};
     EXPECT_FALSE(record.unpack_location16(param, result, &invalid));
-    const Extension extra {UINT16_MAX, 0};
+    const Extension extra {UINT16_MAX, 0, 0, 0};
     ASSERT_TRUE(record.unpack_location16(param, result, &extra));
     EXPECT_EQ(param, UINT16_MAX);
     EXPECT_EQ(memcmp(location, result, sizeof(location)), 0);

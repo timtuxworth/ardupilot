@@ -74,12 +74,12 @@ bool AP_Mission_Storage::find_entry(uint16_t index, uint16_t &slot, bool &found)
         if (!read_entry(mid, entry)) {
             return false;
         }
-        if (entry.index == index) {
+        if (entry.key() == 2U * index) {
             slot = mid;
             found = true;
             break;
         }
-        if (entry.index < index) {
+        if (entry.key() < 2U * index) {
             slot = mid + 1;
         } else {
             end = mid;
@@ -94,12 +94,30 @@ bool AP_Mission_Storage::read_extension(uint16_t index, Extension &extension, bo
     if (!find_entry(index, slot, found)) {
         return false;
     }
-    if (found) {
-        Entry entry;
-        if (!read_entry(slot, entry) || entry.index != index) {
+    uint8_t blocks;
+    return !found || read_value(slot, index, extension, blocks);
+}
+
+bool AP_Mission_Storage::read_value(uint16_t slot, uint16_t index, Extension &value, uint8_t &blocks) const
+{
+    Entry entry;
+    if (!read_entry(slot, entry) || entry.index != index) {
+        return false;
+    }
+    value = {};
+    memcpy(&value, entry.payload, sizeof(entry.payload));
+    blocks = 1;
+    if (slot + 1U < entries) {
+        if (!read_entry(slot + 1, entry)) {
             return false;
         }
-        memcpy(&extension, entry.payload, sizeof(extension));
+        if (entry.continuation()) {
+            if (entry.item() != index) {
+                return false;
+            }
+            memcpy(reinterpret_cast<uint8_t *>(&value) + sizeof(entry.payload), entry.payload, sizeof(entry.payload));
+            blocks++;
+        }
     }
     return true;
 }
@@ -121,13 +139,16 @@ bool AP_Mission_Storage::scan_records(uint16_t count)
 bool AP_Mission_Storage::scan_entries(uint16_t count)
 {
     entries_crc = 0;
+    continuations = 0;
     uint16_t previous = 0;
     for (uint16_t i = 0; i < entries; i++) {
         Entry entry;
-        if (!read_entry(i, entry) || entry.index <= previous || entry.index >= count) {
+        if (!read_entry(i, entry) || !entry.item() || entry.item() >= count || entry.key() <= previous ||
+            (entry.continuation() && entry.key() != previous + 1U)) {
             return false;
         }
-        previous = entry.index;
+        continuations += unsigned(entry.continuation());
+        previous = entry.key();
         entries_crc = extend_crc(entries_crc, &entry, sizeof(entry));
     }
     return true;
@@ -144,10 +165,12 @@ bool AP_Mission_Storage::validate_entries(uint16_t version) const
             return false;
         }
         Extension value;
-        memcpy(&value, entry.payload, sizeof(value));
-        if (!value.valid(record.id(), version)) {
+        uint8_t blocks;
+        if (!read_value(i, entry.index, value, blocks) || blocks != Extension::blocks(record.id()) ||
+            !value.valid(record.id(), version)) {
             return false;
         }
+        i += blocks - 1;
     }
     return true;
 }
@@ -168,7 +191,8 @@ void AP_Mission_Storage::load_extensions(uint16_t count)
         return;
     }
     entries = footer.entries;
-    if ((footer.version != 1 && footer.version != EXTENSION_VERSION) || entries == 0 || entries >= footer.items ||
+    if (footer.version == 0 || footer.version > EXTENSION_VERSION || entries == 0 ||
+        entries >= 2U * footer.items ||
         used + sizeof(footer) + entries * sizeof(Entry) > size_bytes() ||
         !scan_entries(footer.items) || footer.crc != extend_crc(entries_crc, &footer, offsetof(Footer, crc)) ||
         !scan_records(count)) {
@@ -194,7 +218,7 @@ bool AP_Mission_Storage::save_footer(uint16_t count)
         const uint32_t clear = 0;
         return tail_write(sizeof(Footer), &clear, sizeof(clear));
     }
-    Footer footer {EXTENSION_MAGIC, EXTENSION_VERSION, count, entries,
+    Footer footer {EXTENSION_MAGIC, uint16_t(continuations ? EXTENSION_VERSION : 2), count, entries,
                    extend_crc(records_crc, &count, sizeof(count)), 0};
     footer.crc = extend_crc(entries_crc, &footer, offsetof(Footer, crc));
     return tail_write(sizeof(footer), &footer, sizeof(footer));
@@ -215,7 +239,13 @@ bool AP_Mission_Storage::store(uint16_t index, const Record &record, uint16_t co
     if (!append && !find_entry(index, slot, found)) {
         return false;
     }
-    const uint16_t needed = entries - unsigned(found) + unsigned(extension != nullptr);
+    uint8_t old_blocks = 0;
+    Extension old_value;
+    if (found && !read_value(slot, index, old_value, old_blocks)) {
+        return false;
+    }
+    const uint8_t blocks = extension ? Extension::blocks(record.id()) : 0;
+    const uint16_t needed = entries - old_blocks + blocks;
     const uint32_t end = 4U + new_count * sizeof(Record);
     if (needed > 0 && end + sizeof(Footer) + needed * sizeof(Entry) > size_bytes()) {
         GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Mission: no space for extension");
@@ -235,29 +265,29 @@ bool AP_Mission_Storage::store(uint16_t index, const Record &record, uint16_t co
     }
     Entry tmp;
     if (needed > entries) {
-        for (uint16_t i = entries; i > slot; i--) {
-            if (!read_entry(i - 1, tmp) || !write_entry(i, tmp)) {
+        for (uint16_t i = entries; i > slot + old_blocks; i--) {
+            if (!read_entry(i - 1, tmp) || !write_entry(i - 1 + blocks - old_blocks, tmp)) {
                 discard_extensions();
                 return false;
             }
         }
     } else if (needed < entries) {
-        for (uint16_t i = slot; i < needed; i++) {
-            if (!read_entry(i + 1, tmp) || !write_entry(i, tmp)) {
+        for (uint16_t i = slot + blocks; i < needed; i++) {
+            if (!read_entry(i + old_blocks - blocks, tmp) || !write_entry(i, tmp)) {
                 discard_extensions();
                 return false;
             }
         }
     }
-    if (extension != nullptr) {
+    for (uint8_t block = 0; block < blocks; block++) {
         Entry entry;
-        entry.index = index;
-        memcpy(entry.payload, extension, sizeof(*extension));
-        if (!write_entry(slot, entry)) {
+        entry.pack(index, *extension, block);
+        if (!write_entry(slot + block, entry)) {
             discard_extensions();
             return false;
         }
         if (incremental) {
+            continuations += block;
             entries_crc = extend_crc(entries_crc, &entry, sizeof(entry));
         }
     }
