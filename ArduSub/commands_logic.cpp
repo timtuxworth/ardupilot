@@ -241,8 +241,6 @@ void Sub::do_nav_wp(const AP_Mission::Mission_Command& cmd)
 
     // this will be used to remember the time in millis after we reach or pass the WP.
     loiter_time = 0;
-    // this is the delay, stored in seconds
-    loiter_time_max = cmd.p1;
 
     // Set wp navigation target
     mode_auto.auto_wp_start(target_loc);
@@ -412,7 +410,7 @@ bool Sub::verify_nav_wp(const AP_Mission::Mission_Command& cmd)
     }
 
     // check if timer has run out
-    if (((AP_HAL::millis() - loiter_time) / 1000) >= loiter_time_max) {
+    if (AP_HAL::millis() - loiter_time >= cmd.get_loiter_time_ms()) {
         gcs().send_text(MAV_SEVERITY_INFO, "Reached command #%i",cmd.index);
         return true;
     }

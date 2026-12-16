@@ -58,6 +58,9 @@ bool AP_Mission_Storage::Extension::valid(uint16_t command, uint16_t version) co
         return false;
     }
     switch (command) {
+    case MAV_CMD_NAV_WAYPOINT:
+        return version >= 3 && param1 <= UINT16_MAX && isfinite(param2) && param2 >= 0 &&
+               param2 <= UINT16_MAX && !isinf(param4);
     case MAV_CMD_NAV_LOITER_TURNS:
         return param1 <= 255;
     case MAV_CMD_NAV_LOITER_TIME:
@@ -1012,7 +1015,7 @@ bool AP_Mission::read_cmd_from_storage(uint16_t index, Mission_Command& cmd) con
     }
 
 #if AP_MISSION_EXTENSIONS_ENABLED
-    if ((cmd.id == MAV_CMD_NAV_LOITER_TURNS || cmd.id == MAV_CMD_NAV_LOITER_TIME) &&
+    if ((cmd.id == MAV_CMD_NAV_WAYPOINT || cmd.id == MAV_CMD_NAV_LOITER_TURNS || cmd.id == MAV_CMD_NAV_LOITER_TIME) &&
         !_storage.read_extension(index, cmd.extension, cmd.has_extension)) {
         return false;
     }
@@ -1276,6 +1279,42 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
         return MAV_MISSION_INVALID;
 
     case MAV_CMD_NAV_WAYPOINT: {                        // MAV ID: 16
+#if AP_MISSION_EXTENSIONS_ENABLED
+        if (packet.param1 < 0 || packet.param1 > UINT16_MAX) {
+            return MAV_MISSION_INVALID_PARAM1;
+        }
+        if (packet.param2 < 0 || packet.param2 > UINT16_MAX) {
+            return MAV_MISSION_INVALID_PARAM2;
+        }
+        if (fabsf(packet.param3) > UINT16_MAX) {
+            return MAV_MISSION_INVALID_PARAM3;
+        }
+        // NaN requests the vehicle yaw default. Preserve it without a tail
+        // allocation even in a full mission of otherwise legacy waypoints.
+        const bool default_yaw = isnan(packet.param4);
+        if (default_yaw) {
+            cmd.type_specific_bits |= 1U;
+        }
+        AP_Mission_Storage::Extension legacy {};
+#if APM_BUILD_TYPE(APM_BUILD_ArduPlane)
+        // Plane implements a distance beyond the waypoint, not a signed orbit.
+        const uint16_t acceptance = MIN(255.0f, packet.param2);
+        const uint16_t passby = constrain_float(packet.param3, 0, 255);
+        cmd.p1 = acceptance | (passby << 8);
+        legacy.param2 = acceptance;
+        legacy.param3 = passby;
+#else
+        cmd.p1 = uint16_t(packet.param1);
+        legacy.param1 = cmd.p1;
+#endif
+        // Normalise signed zero for the exact comparison with legacy data.
+        const AP_Mission_Storage::Extension input {packet.param1 + 0.0f, packet.param3 + 0.0f,
+                                                  packet.param2 + 0.0f, default_yaw ? 0.0f : packet.param4 + 0.0f};
+        if (memcmp(&legacy, &input, sizeof(input)) != 0) {
+            cmd.has_extension = true;
+            cmd.extension = {packet.param1, packet.param3, packet.param2, packet.param4};
+        }
+#else
         /*
           the 15 byte limit means we can't fit both delay and radius
           in the cmd structure. When we expand the mission structure
@@ -1299,6 +1338,7 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
         }
         cmd.p1 = (uint16_t)packet.param1;
 #endif
+#endif // AP_MISSION_EXTENSIONS_ENABLED
     }
     break;
 
@@ -1901,6 +1941,16 @@ bool AP_Mission::mission_cmd_to_mavlink_int(const AP_Mission::Mission_Command& c
 #else
         // delay at waypoint in seconds
         packet.param1 = cmd.p1;
+#endif
+#if AP_MISSION_EXTENSIONS_ENABLED
+        if (cmd.has_extension) {
+            packet.param1 = cmd.extension.param1;
+            packet.param2 = cmd.extension.param2;
+            packet.param3 = cmd.extension.param3;
+            packet.param4 = cmd.extension.param4;
+        } else if (cmd.type_specific_bits & 1U) {
+            packet.param4 = NAN;
+        }
 #endif
         break;
 
