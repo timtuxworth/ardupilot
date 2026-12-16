@@ -14,12 +14,13 @@ from pymavlink import mavutil
 
 
 @contextmanager
-def boot(binary, directory):
-    with subprocess.Popen([binary, "--model", "plane", "--speedup", "5", "-I71",
+def boot(binary, directory, cut_power=False, instance=71):
+    with subprocess.Popen([binary, "--model", "plane", "--speedup", "5", "-I%u" % instance,
                            "--home", "-35.362938,149.165085,585,354"],
                           cwd=directory, stdout=subprocess.DEVNULL) as proc:
         try:
-            link = mavutil.mavlink_connection("tcp:127.0.0.1:6470", retries=10, source_system=250)
+            address = "tcp:127.0.0.1:%u" % (5760 + 10 * instance)
+            link = mavutil.mavlink_connection(address, retries=10, source_system=250)
             try:
                 if not link.wait_heartbeat(timeout=20):
                     raise RuntimeError("No heartbeat")
@@ -27,7 +28,10 @@ def boot(binary, directory):
                     raise RuntimeError("SITL did not finish booting")
                 yield link
                 # Give SITL's asynchronous parameter and storage writes time to drain.
-                time.sleep(1)
+                if cut_power:
+                    proc.kill()
+                else:
+                    time.sleep(1)
             finally:
                 link.close()
         finally:
