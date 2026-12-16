@@ -9,7 +9,7 @@
 #endif
 
 static constexpr uint32_t EXTENSION_MAGIC = 0x3152544C; // LTR1
-static constexpr uint16_t EXTENSION_VERSION = 1;
+static constexpr uint16_t EXTENSION_VERSION = 2; // version 1 only stored LOITER_TURNS
 
 static uint32_t extend_crc(uint32_t crc, const void *data, uint32_t len)
 {
@@ -171,7 +171,7 @@ void AP_Mission_Storage::load_extensions(uint16_t count)
         return;
     }
     entries = footer.entries;
-    if (footer.version != EXTENSION_VERSION || entries == 0 || entries >= footer.items ||
+    if ((footer.version != 1 && footer.version != EXTENSION_VERSION) || entries == 0 || entries >= footer.items ||
         used + sizeof(footer) + entries * sizeof(Entry) > size_bytes() ||
         !scan_entries(footer.items) || footer.crc != extend_crc(entries_crc, &footer, offsetof(Footer, crc)) ||
         !scan_records(count)) {
@@ -205,6 +205,9 @@ bool AP_Mission_Storage::save_footer(uint16_t count)
 
 bool AP_Mission_Storage::store(uint16_t index, const Record &record, uint16_t count, const Extension *extension)
 {
+    if (extension != nullptr && !extension->valid(record.id(), EXTENSION_VERSION)) {
+        return false;
+    }
     if (index == 0 || (entries == 0 && extension == nullptr)) {
         return write(index, record);
     }

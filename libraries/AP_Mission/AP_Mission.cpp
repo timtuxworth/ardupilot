@@ -60,6 +60,8 @@ bool AP_Mission_Storage::Extension::valid(uint16_t command, uint16_t version) co
     switch (command) {
     case MAV_CMD_NAV_LOITER_TURNS:
         return param1 <= 255;
+    case MAV_CMD_NAV_LOITER_TIME:
+        return version >= 2 && param1 <= UINT16_MAX;
     default:
         return false;
     }
@@ -997,7 +999,7 @@ bool AP_Mission::read_cmd_from_storage(uint16_t index, Mission_Command& cmd) con
     }
 
 #if AP_MISSION_EXTENSIONS_ENABLED
-    if (cmd.id == MAV_CMD_NAV_LOITER_TURNS &&
+    if ((cmd.id == MAV_CMD_NAV_LOITER_TURNS || cmd.id == MAV_CMD_NAV_LOITER_TIME) &&
         !_storage.read_extension(index, cmd.extension, cmd.has_extension)) {
         return false;
     }
@@ -1319,9 +1321,29 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
     break;
 
     case MAV_CMD_NAV_LOITER_TIME:                       // MAV ID: 19
-        cmd.p1 = packet.param1;                         // loiter time in seconds uses all 16 bits, 8bit seconds is too small. No room for radius.
-        cmd.content.location.loiter_ccw = (packet.param3 < 0);
-        cmd.content.location.loiter_xtrack = (packet.param4 > 0); // 0 to xtrack from center of waypoint, 1 to xtrack from tangent exit location
+#if AP_MISSION_EXTENSIONS_ENABLED
+        if (packet.param1 < 0 || packet.param1 > UINT16_MAX) {
+            return MAV_MISSION_INVALID_PARAM1;
+        }
+        if (fabsf(packet.param3) > UINT16_MAX) {
+            return MAV_MISSION_INVALID_PARAM3;
+        }
+#endif
+        cmd.p1 = packet.param1;
+        cmd.content.location.loiter_ccw = packet.param3 < 0;
+        cmd.content.location.loiter_xtrack = packet.param4 > 0;
+#if AP_MISSION_EXTENSIONS_ENABLED
+        // The legacy record recovers only whole seconds and a direction
+        // marker (+1 or -1). Preserve all other radius values, including 0.
+        {
+            const AP_Mission_Storage::Extension legacy {float(cmd.p1), cmd.content.location.loiter_ccw ? -1.0f : 1.0f};
+            const AP_Mission_Storage::Extension input {packet.param1, packet.param3};
+            if (memcmp(&legacy, &input, sizeof(input)) != 0) {
+                cmd.has_extension = true;
+                cmd.extension = input;
+            }
+        }
+#endif
         break;
 
     case MAV_CMD_NAV_RETURN_TO_LAUNCH:                  // MAV ID: 20
@@ -1867,12 +1889,13 @@ bool AP_Mission::mission_cmd_to_mavlink_int(const AP_Mission::Mission_Command& c
         break;
 
     case MAV_CMD_NAV_LOITER_TIME:                       // MAV ID: 19
-        packet.param1 = cmd.p1;                         // loiter time in seconds
-        if (cmd.content.location.loiter_ccw) {
-            packet.param3 = -1;
-        } else {
-            packet.param3 = 1;
+        packet.param1 = cmd.get_loiter_time_s();
+        packet.param3 = cmd.content.location.loiter_ccw ? -1.0f : 1.0f;
+#if AP_MISSION_EXTENSIONS_ENABLED
+        if (cmd.has_extension) {
+            packet.param3 = cmd.extension.param3;
         }
+#endif
         packet.param4 = cmd.content.location.loiter_xtrack; // 0 to xtrack from center of waypoint, 1 to xtrack from tangent exit location
         break;
 
