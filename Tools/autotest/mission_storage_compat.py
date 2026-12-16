@@ -74,13 +74,15 @@ def check(link, turns, radius, offset=0):
     print("Verified turns=%s radius=%s waypoint offset=%u" % (turns, radius, offset), flush=True)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("old", type=Path)
-    parser.add_argument("new", type=Path)
-    args = parser.parse_args()
-    old, new = args.old.resolve(), args.new.resolve()
+def exercise(old, new, sd_kb):
+    print("Testing BRD_SD_MISSION=%u" % sd_kb, flush=True)
     with tempfile.TemporaryDirectory() as directory:
+        if sd_kb:
+            with boot(old, directory) as link:
+                link.mav.param_set_send(1, 1, b"BRD_SD_MISSION", sd_kb, mavutil.mavlink.MAV_PARAM_TYPE_REAL32)
+                ack = receive(link, "PARAM_VALUE")
+                if ack.param_id != "BRD_SD_MISSION" or ack.param_value != sd_kb:
+                    raise RuntimeError(ack)
         with boot(old, directory) as link:
             upload(link, 3, 1000)
         with boot(new, directory) as link:
@@ -91,10 +93,36 @@ def main():
             check(link, 1, -370)
         with boot(new, directory) as link:
             check(link, 1.5, -375.5)
+        # Byte-identical rewrites by old firmware cannot be distinguished
+        # from an unchanged mission. Document this limitation explicitly.
+        with boot(old, directory) as link:
+            upload(link, 1, -370)
+        with boot(new, directory) as link:
+            check(link, 1.5, -375.5)
         with boot(old, directory) as link:
             upload(link, 1, -370, 100)
         with boot(new, directory) as link:
             check(link, 1, -370, 100)
+            upload(link, 2.75, 1005)
+        if sd_kb:
+            path = Path(directory) / "mission.stg"
+            data = bytearray(path.read_bytes())
+            if data[-18:-14] != b"LTR1":
+                raise RuntimeError("Missing extension footer")
+            data[-23] ^= 1
+            path.write_bytes(data)
+            with boot(new, directory) as link:
+                check(link, 2, 1000)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("old", type=Path)
+    parser.add_argument("new", type=Path)
+    args = parser.parse_args()
+    old, new = args.old.resolve(), args.new.resolve()
+    exercise(old, new, 0)
+    exercise(old, new, 64)
 
 
 if __name__ == "__main__":
