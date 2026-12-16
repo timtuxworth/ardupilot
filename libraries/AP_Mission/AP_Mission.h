@@ -446,17 +446,27 @@ public:
         bool operator ==(const Mission_Command &b) const { return (memcmp(this, &b, sizeof(Mission_Command)) == 0); }
         bool operator !=(const Mission_Command &b) const { return !operator==(b); }
 
-        /*
-          return the number of turns for a LOITER_TURNS command
-          this has special handling for loiter turns from cmd.p1 and type_specific_bits
-         */
-        float get_loiter_turns(void) const {
-            float turns = LOWBYTE(p1);
-            if (type_specific_bits & (1U<<1)) {
-                // special storage handling allows for fractional turns
-                turns *= (1.0/256.0);
+#if AP_MISSION_LOITER_EXTENSIONS_ENABLED
+        bool have_loiter_precision;
+        AP_Mission_Storage::Loiter loiter_precision;
+#endif
+
+        float get_loiter_turns() const {
+#if AP_MISSION_LOITER_EXTENSIONS_ENABLED
+            if (have_loiter_precision) {
+                return loiter_precision.turns;
             }
-            return turns;
+#endif
+            return LOWBYTE(p1) * ((type_specific_bits & 2U) ? 1.0f / 256 : 1.0f);
+        }
+
+        float get_loiter_radius_m() const {
+#if AP_MISSION_LOITER_EXTENSIONS_ENABLED
+            if (have_loiter_precision) {
+                return fabsf(loiter_precision.radius_m);
+            }
+#endif
+            return HIGHBYTE(p1) * ((id == MAV_CMD_NAV_LOITER_TURNS && (type_specific_bits & 1U)) ? 10 : 1);
         }
 
         /*
