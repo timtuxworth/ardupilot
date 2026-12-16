@@ -104,7 +104,10 @@ bool AP_Mission_Storage::attach_file(const char *path, uint16_t kb, uint16_t cou
     if (kb > 480) {
         return false;
     }
-    const int file = AP::FS().open(path, O_CREAT | O_RDWR);
+    // A missing file cannot be rebuilt from the internal area if the
+    // saved count exceeds its capacity. Avoid creating an empty substitute.
+    const int flags = count > capacity() ? O_RDWR : O_CREAT | O_RDWR;
+    const int file = AP::FS().open(path, flags);
     if (file < 0) {
         return false;
     }
