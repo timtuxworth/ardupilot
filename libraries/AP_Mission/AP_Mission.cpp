@@ -340,6 +340,22 @@ bool AP_Mission::clear()
         return false;
     }
 
+#if AP_MISSION_ATOMIC_UPLOAD && APM_BUILD_TYPE(APM_BUILD_ArduPlane)
+    // Clear a gated mission through the publisher so subsequent ordinary
+    // missions are readable by legacy firmware again.
+    WITH_SEMAPHORE(_rsem);
+    uint32_t version;
+    if (!_storage.read_version(version)) {
+        return false;
+    }
+    if (version == AP_Mission_Storage::GATE_VERSION) {
+        if (!_storage.commit(nullptr, 0, _cmd_total)) {
+            return false;
+        }
+        _storage.load_extensions(0);
+        _last_change_time_ms = AP_HAL::millis();
+    }
+#endif
     // remove all commands
     truncate(0);
 
@@ -1083,8 +1099,6 @@ bool AP_Mission::stored_in_location(uint16_t id)
     case MAV_CMD_NAV_VTOL_TAKEOFF:
     case MAV_CMD_NAV_VTOL_LAND:
     case MAV_CMD_NAV_PAYLOAD_PLACE:
-    // Storage classification only. The upload parser still rejects gates
-    // until a vehicle implements their execution semantics.
     case MAV_CMD_CONDITION_GATE:
     case MAV_CMD_NAV_FENCE_POLYGON_VERTEX_INCLUSION:
     case MAV_CMD_NAV_FENCE_POLYGON_VERTEX_EXCLUSION:
@@ -1141,6 +1155,10 @@ bool AP_Mission::write_cmd_to_storage(uint16_t index, const Mission_Command& cmd
 {
     WITH_SEMAPHORE(_rsem);
 
+    // Direct writers cannot publish the compatibility marker.
+    if (cmd.id == MAV_CMD_CONDITION_GATE) {
+        return false;
+    }
     // range check cmd's index
     if (index >= num_commands_max()) {
         return false;
@@ -1476,6 +1494,19 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
         cmd.content.nav_delay.min_utc = packet.param3;// absolute time's min (utc)
         cmd.content.nav_delay.sec_utc = packet.param4; // absolute time's second (utc)
         break;
+
+#if AP_MISSION_ATOMIC_UPLOAD && APM_BUILD_TYPE(APM_BUILD_ArduPlane)
+    case MAV_CMD_CONDITION_GATE:
+        // Geometry zero is the plane perpendicular to the active leg.
+        if (!is_zero(packet.param1)) {
+            return MAV_MISSION_INVALID_PARAM1;
+        }
+        if (packet.param2 < 0 || packet.param2 > 1 || packet.param2 > floorf(packet.param2)) {
+            return MAV_MISSION_INVALID_PARAM2;
+        }
+        cmd.type_specific_bits = uint8_t(packet.param2);
+        break;
+#endif
 
     case MAV_CMD_CONDITION_DELAY:                       // MAV ID: 112
         cmd.content.delay.seconds = packet.param1;      // delay in seconds
@@ -2044,6 +2075,12 @@ bool AP_Mission::mission_cmd_to_mavlink_int(const AP_Mission::Mission_Command& c
         packet.param3 = cmd.content.nav_delay.min_utc; // absolute time's hour (utc)
         packet.param4 = cmd.content.nav_delay.sec_utc; // absolute time's min (utc)
         break;
+
+#if AP_MISSION_ATOMIC_UPLOAD && APM_BUILD_TYPE(APM_BUILD_ArduPlane)
+    case MAV_CMD_CONDITION_GATE:
+        packet.param2 = cmd.type_specific_bits & 1U;
+        break;
+#endif
 
     case MAV_CMD_CONDITION_DELAY:                       // MAV ID: 112
         packet.param1 = cmd.content.delay.seconds;      // delay in seconds
@@ -2784,7 +2821,11 @@ bool AP_Mission::check_eeprom_version()
     if (!_storage.read_version(version)) {
         return false;
     }
+#if AP_MISSION_ATOMIC_UPLOAD
+    if (AP_Mission_Storage::committed(version)) {
+#else
     if (version == AP_MISSION_EEPROM_VERSION) {
+#endif
         return true;
     }
     // Only initialise erased storage. A different format may belong to
@@ -3269,6 +3310,10 @@ const char *AP_Mission::Mission_Command::type() const
         return "LoitAltitude";
     case MAV_CMD_NAV_SET_YAW_SPEED:
         return "SetYawSpd";
+#if AP_MISSION_ATOMIC_UPLOAD && APM_BUILD_TYPE(APM_BUILD_ArduPlane)
+    case MAV_CMD_CONDITION_GATE:
+        return "Gate";
+#endif
     case MAV_CMD_CONDITION_DELAY:
         return "CondDelay";
     case MAV_CMD_CONDITION_DISTANCE:

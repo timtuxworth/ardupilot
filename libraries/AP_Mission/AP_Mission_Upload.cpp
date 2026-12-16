@@ -2,6 +2,7 @@
 
 #if AP_MISSION_ENABLED && AP_MISSION_ATOMIC_UPLOAD
 #include "AP_Mission.h"
+#include <AP_Vehicle/AP_Vehicle_Type.h>
 #include <AP_Filesystem/AP_Filesystem.h>
 #include <AP_Math/crc.h>
 #include <GCS_MAVLink/GCS.h>
@@ -14,6 +15,16 @@ static constexpr uint8_t IN_PLACE = 254;
 static constexpr uint8_t SD_FILE = 255;
 static constexpr uint32_t ALIGNMENT = 64;
 static constexpr uint32_t FIRST_CMD = 4 + AP_MISSION_EEPROM_COMMAND_SIZE;
+
+bool AP_Mission_Storage::committed(uint32_t version)
+{
+#if APM_BUILD_TYPE(APM_BUILD_ArduPlane)
+    if (version == GATE_VERSION) {
+        return true;
+    }
+#endif
+    return version == AP_MISSION_EEPROM_VERSION;
+}
 
 bool AP_Mission::begin_upload(uint16_t count, bool partial)
 {
@@ -69,7 +80,7 @@ bool AP_Mission::commit_upload()
     WITH_SEMAPHORE(_rsem);
     if (!upload || !_storage.commit(upload, upload_size, _cmd_total)) {
         uint32_t version;
-        if (!_storage.read_version(version) || version != AP_MISSION_EEPROM_VERSION) {
+        if (!_storage.read_version(version) || !AP_Mission_Storage::committed(version)) {
             _commands_max = 0;
             _cmd_total.set(0);
             GCS_SEND_TEXT(MAV_SEVERITY_ERROR, "Mission commit failed, reboot required");
@@ -164,7 +175,28 @@ bool AP_Mission_Storage::publish(const Journal &header, const uint8_t *data, AP_
         !sync() || !save_count(total, header.count)) {
         return false;
     }
-    return set_version(AP_MISSION_EEPROM_VERSION) && sync();
+    uint32_t target = AP_MISSION_EEPROM_VERSION;
+#if APM_BUILD_TYPE(APM_BUILD_ArduPlane)
+    // Recovery has the same reconstructed record image as a normal commit.
+    for (uint32_t offset = 0; offset < header.front(); offset += sizeof(Record)) {
+        Record record;
+        memcpy(&record, data + offset, sizeof(record));
+        if (record.id() == MAV_CMD_CONDITION_GATE) {
+            target = GATE_VERSION;
+            break;
+        }
+    }
+    // Change the compatibility byte while the pending byte is still set.
+    uint32_t marker;
+    if (!read_version(marker) || !pending(marker)) {
+        return false;
+    }
+    const uint32_t next = target | (marker & 0x00FF0000U);
+    if (marker != next && (!set_version(next) || !sync())) {
+        return false;
+    }
+#endif
+    return set_version(target) && sync();
 }
 
 bool AP_Mission_Storage::recover(AP_Int16 &total)
@@ -262,10 +294,10 @@ bool AP_Mission_Storage::commit(const Item *items, uint16_t count, AP_Int16 &tot
     header.crc = header.checksum(data);
     const bool fits = slot < IN_PLACE && cost + header.changed() <= end;
     const uint8_t tag = on_sd ? SD_FILE : (fits ? slot : IN_PLACE);
-    const uint32_t marker = AP_MISSION_EEPROM_VERSION | (uint32_t(tag) << 16);
-    const bool ok = sync() && hal.storage->sync() &&
+    uint32_t version;
+    const bool ok = read_version(version) && committed(version) && sync() && hal.storage->sync() &&
                     (tag == IN_PLACE || journal_io(tag, header, data, true)) &&
-                    set_version(marker) && sync() &&
+                    set_version(version | (uint32_t(tag) << 16)) && sync() &&
                     (tag != IN_PLACE || save_count(total, 0)) &&
                     publish(header, data, total);
     delete[] data;
