@@ -402,7 +402,7 @@ private:
         uint16_t id;        // unique id to avoid race conditions between commands and lua scripts
         uint32_t start_ms;  // system time nav_script_time command was received (used for timeout)
         uint8_t command;    // command number provided by mission command
-        uint8_t timeout_s;  // timeout (in seconds) provided by mission command
+        uint32_t timeout_ms; // zero disables the script timeout
         float arg1;         // 1st argument provided by mission command
         float arg2;         // 2nd argument provided by mission command
         int16_t arg3;       // 3rd argument provided by mission command

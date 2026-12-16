@@ -1032,9 +1032,10 @@ void ModeAuto::do_nav_script_time(const AP_Mission::Mission_Command& cmd)
         nav_scripting.id++;
         nav_scripting.start_ms = millis();
         nav_scripting.command = cmd.content.nav_script_time.command;
-        nav_scripting.timeout_s = cmd.content.nav_script_time.timeout_s;
-        nav_scripting.arg1 = cmd.content.nav_script_time.arg1.get();
-        nav_scripting.arg2 = cmd.content.nav_script_time.arg2.get();
+        const float timeout_s = cmd.precise_param(2, cmd.content.nav_script_time.timeout_s);
+        nav_scripting.timeout_ms = uint32_t(ceilf(timeout_s * 1000));
+        nav_scripting.arg1 = cmd.precise_param(3, cmd.content.nav_script_time.arg1.get());
+        nav_scripting.arg2 = cmd.precise_param(4, cmd.content.nav_script_time.arg2.get());
         nav_scripting.arg3 = cmd.content.nav_script_time.arg3;
         nav_scripting.arg4 = cmd.content.nav_script_time.arg4;
     } else {
@@ -1048,8 +1049,8 @@ bool ModeAuto::verify_nav_script_time()
 {
     // if done or timeout then return true
     if (nav_scripting.done ||
-        ((nav_scripting.timeout_s > 0) &&
-         (AP_HAL::millis() - nav_scripting.start_ms) > (nav_scripting.timeout_s * 1000))) {
+        ((nav_scripting.timeout_ms > 0) &&
+         (AP_HAL::millis() - nav_scripting.start_ms) > nav_scripting.timeout_ms)) {
         return true;
     }
     return false;

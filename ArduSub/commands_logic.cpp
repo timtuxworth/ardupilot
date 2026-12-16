@@ -319,12 +319,7 @@ void Sub::do_circle(const AP_Mission::Mission_Command& cmd)
         circle_center.lat = current_loc.lat;
         circle_center.lng = current_loc.lng;
     }
-    // calculate radius
-    uint16_t circle_radius_m = HIGHBYTE(cmd.p1); // circle radius held in high byte of p1
-    if (cmd.type_specific_bits & (1U << 0)) {
-        circle_radius_m *= 10;
-    }
-
+    const float circle_radius_m = cmd.get_loiter_radius_m();
 
     // true if circle should be ccw
     const bool circle_direction_ccw = cmd.content.location.loiter_ccw;
