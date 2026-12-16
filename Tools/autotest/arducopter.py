@@ -1064,10 +1064,17 @@ class AutoTestCopter(vehicle_test_suite.TestSuite):
 
     def WaypointHoldPrecision(self):
         """A sub-second hold must stop the vehicle before the next leg"""
+        self.check_waypoint_hold(mavutil.mavlink.MAV_CMD_NAV_WAYPOINT)
+
+    def SplineHoldPrecision(self):
+        """Verify a fractional spline delay stops the vehicle"""
+        self.check_waypoint_hold(mavutil.mavlink.MAV_CMD_NAV_SPLINE_WAYPOINT)
+
+    def check_waypoint_hold(self, command):
         self.set_message_rate_hz(mavutil.mavlink.MAVLINK_MSG_ID_VFR_HUD, 20)
         self.start_flying_simple_relhome_mission([
             (mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 20),
-            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 60, 0, 20, {"p1": 0.75}),
+            (command, 60, 0, 20, {"p1": 0.75}),
             (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 120, 0, 20),
             (mavutil.mavlink.MAV_CMD_NAV_RETURN_TO_LAUNCH, 0, 0, 0),
         ])
@@ -23594,6 +23601,7 @@ class AutoTestCopter(vehicle_test_suite.TestSuite):
             self.SetModesViaModeSwitch,
             self.WPArcs2,
             self.WaypointHoldPrecision,
+            self.SplineHoldPrecision,
             self.WPArcDelay,
             self.WPArcSplineDefinedStart,
             self.BatteryFailsafeBrakeLandNoGPS,
