@@ -178,7 +178,7 @@ bool AP_Mission_Storage::prepare_file(int file, uint32_t size, uint16_t count)
             fs.read(file, &version, sizeof(version)) != sizeof(version) ||
             (version != AP_MISSION_EEPROM_VERSION
 #if AP_MISSION_ATOMIC_UPLOAD
-             && !pending(version)
+             && !committed(version) && !pending(version)
 #endif
             )) {
             return false;

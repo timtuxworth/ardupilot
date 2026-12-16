@@ -59,8 +59,11 @@ public:
     };
     bool commit(const Item *items, uint16_t count, AP_Int16 &total);
     bool recover(AP_Int16 &total);
+    // Only Plane SITL can execute a gate. A legacy reader must not skip it.
+    static constexpr uint32_t GATE_VERSION = AP_MISSION_EEPROM_VERSION | (1U << 24);
+    static bool committed(uint32_t version);
     static bool pending(uint32_t version) {
-        return (version & 0xFF00FFFFU) == AP_MISSION_EEPROM_VERSION && version != AP_MISSION_EEPROM_VERSION;
+        return (version & 0x00FF0000U) && committed(version & 0xFF00FFFFU);
     }
 #endif
     void load_extensions(uint16_t count);
