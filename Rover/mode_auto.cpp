@@ -1017,7 +1017,7 @@ void ModeAuto::do_set_reverse(const AP_Mission::Mission_Command& cmd)
 void ModeAuto::do_guided_limits(const AP_Mission::Mission_Command& cmd)
 {
     rover.mode_guided.limit_set(
-        cmd.guided_timeout_ms(),
+        cmd.p1 * 1000, // convert seconds to ms
         cmd.content.guided_limits.horiz_max);
 }
 

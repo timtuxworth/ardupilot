@@ -1965,7 +1965,7 @@ void ModeAuto::do_nav_guided_enable(const AP_Mission::Mission_Command& cmd)
 void ModeAuto::do_guided_limits(const AP_Mission::Mission_Command& cmd)
 {
     copter.mode_guided.limit_set(
-        cmd.guided_timeout_ms(),
+        cmd.p1 * 1000, // convert seconds to ms
         cmd.content.guided_limits.alt_min,
         cmd.content.guided_limits.alt_max,
         cmd.content.guided_limits.horiz_max);
@@ -2168,7 +2168,7 @@ void ModeAuto::do_payload_place(const AP_Mission::Mission_Command& cmd)
         // initialise placing controller
         payload_place.start_descent();
     }
-    payload_place.descent_max_m = cmd.payload_descent_m();
+    payload_place.descent_max_m = cmd.p1 * 0.01;
 
     // set submode
     set_submode(SubMode::NAV_PAYLOAD_PLACE);

@@ -159,13 +159,8 @@ bool AP_Mission::start_command_parachute(const AP_Mission::Mission_Command& cmd)
 
 bool AP_Mission::command_do_set_repeat_dist(const AP_Mission::Mission_Command& cmd)
 {
-#if AP_MISSION_EXTENSIONS_ENABLED
-    _repeat_dist = cmd.precise_p1();
-    GCS_SEND_TEXT(MAV_SEVERITY_INFO, "Resume repeat dist set to %.2f m", double(_repeat_dist));
-#else
     _repeat_dist = cmd.p1;
     GCS_SEND_TEXT(MAV_SEVERITY_INFO, "Resume repeat dist set to %u m",_repeat_dist);
-#endif
     return true;
 }
 
@@ -313,7 +308,7 @@ bool AP_Mission::start_command_do_set_roi_wpnext_offset(const AP_Mission::Missio
     mount->set_roi_target_wpnext_offset(instance, Vector3f{
         cmd.content.wpnext_offset.roll_offset_cd * 0.01f,
         cmd.content.wpnext_offset.pitch_offset_cd * 0.01f,
-        cmd.precise_scalar(cmd.content.wpnext_offset.yaw_offset_cd * 0.01f)
+        cmd.content.wpnext_offset.yaw_offset_cd * 0.01f
     });
 
     return true;
