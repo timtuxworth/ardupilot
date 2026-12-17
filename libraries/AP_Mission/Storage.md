@@ -59,6 +59,11 @@ footer from the end of the area, whichever backend it sits on. Its
 durability barrier is `flush()`: every earlier write is on the medium
 when it returns.
 
+`AP_Mission_Tail` is a container for per-record supplements, each with a
+CRC of its own record. It has unit tests but nothing uses it yet. It is
+intended to replace the whole-mission CRC32 footer described under
+"Storage and integrity".
+
 ### Paged microSD file
 
 `FileBackend` keeps four 4 KiB pages in RAM (`AP_MISSION_PAGE_SIZE`,
@@ -93,7 +98,13 @@ card. Every single-item write adjusts it (reading the item it replaces
 first); init, clear, a committed upload and a truncate below the built
 position restart the build. While it is built, pre-arm reports
 "Mission is being indexed", and the landing sequence searches find nothing
-rather than wait.
+rather than wait, so an RTL in that time runs without the landing sequence.
+
+The build cannot run on the IO thread, because the file backend waits for
+that thread, so `AP_Vehicle` runs it from a 20 Hz scheduler task. At 64
+commands per call a 16000-item mission takes about 12 s to index after
+boot or after a whole-mission replacement. The index uses about 120 bytes
+of RAM and nothing in storage.
 
 Reading the card on the calling thread was tried on hardware and stalled
 the main loop on the filesystem lock held by the IO thread, enough for
