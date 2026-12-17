@@ -40,7 +40,7 @@ bool AP_Mission::begin_upload(uint16_t count, bool partial)
     upload_size = partial ? count : 0;
     for (uint16_t i = 1; i < upload_size; i++) {
         auto &item = upload[i];
-        if (!_storage.read(i, item.record) || !_storage.read_extension(i, item.record, item.value, item.precise)) {
+        if (!_storage.read(i, item.record) || !_storage.read_extension(i, item.record, item.value, item.precise, item.altitude_bits)) {
             cancel_upload();
             return false;
         }
@@ -57,6 +57,7 @@ bool AP_Mission::stage_cmd(const Mission_Command &cmd)
     if (i != 0) {
         auto &item = upload[i];
         item.record = pack_record(cmd);
+        item.altitude_bits = cmd.wire_altitude_bits();
         item.precise = cmd.has_extension;
         if (item.precise) {
             item.value = cmd.extension;
@@ -112,7 +113,7 @@ bool AP_Mission_Storage::journal_io(uint8_t tag, Journal &header, uint8_t *data,
     const uint32_t size = size_bytes();
     const auto valid = [&]() {
         return header.size == size && header.count <= capacity() &&
-               header.extensions < MAX(1U, 2U * header.count) && FIRST_CMD + header.length() <= size &&
+               header.extensions < MAX(1U, 3U * header.count) && FIRST_CMD + header.length() <= size &&
                uint32_t(header.prefix) + header.suffix <= header.front() &&
                (!on_sd || (!header.prefix && !header.suffix)) &&
                (on_sd || (pos >= FIRST_CMD + header.front() &&
@@ -221,14 +222,20 @@ bool AP_Mission_Storage::recover(AP_Int16 &total)
 bool AP_Mission_Storage::commit(const Item *items, uint16_t count, AP_Int16 &total)
 {
     Journal header {count, 0, size_bytes(), 0, 0, 0};
+    uint32_t entries = 0;
     for (uint16_t i = 1; i < count; i++) {
+        entries += unsigned(items[i].altitude_bits != 0);
         if (items[i].precise) {
             if (!items[i].value.valid(items[i].record.id(), EXTENSION_VERSION)) {
                 return false;
             }
-            header.extensions += items[i].value.required_blocks(items[i].record.id());
+            entries += items[i].value.required_blocks(items[i].record.id());
         }
     }
+    if (entries > UINT16_MAX) {
+        return false;
+    }
+    header.extensions = entries;
     if (FIRST_CMD + header.length() > header.size) {
         return false;
     }
@@ -240,11 +247,17 @@ bool AP_Mission_Storage::commit(const Item *items, uint16_t count, AP_Int16 &tot
     for (uint16_t i = 1; i < count; i++) {
         memcpy(data + (i - 1U) * sizeof(Record), &items[i].record, sizeof(Record));
         const uint8_t blocks = items[i].precise ? items[i].value.required_blocks(items[i].record.id()) : 0;
-        for (uint8_t block = 0; block < blocks; block++) {
+        const uint8_t slots = blocks + unsigned(items[i].altitude_bits != 0);
+        for (uint8_t block = 0; block < slots; block++) {
             const uint32_t offset = header.length() - AP_Mission_Table::TRAILER_SIZE -
                                     (slot_count + 1U) * AP_Mission_Table::ENTRY_SIZE;
-            AP_Mission_Table::pack_entry(data + offset, i, block, items[i].record.bytes,
-                                         reinterpret_cast<const uint8_t *>(&items[i].value) + block * AP_Mission_Table::BLOCK_BYTES);
+            if (block == blocks) {
+                AP_Mission_Table::pack_altitude(data + offset, i, items[i].record.bytes, items[i].altitude_bits);
+            } else {
+                const auto *params = reinterpret_cast<const uint8_t *>(&items[i].value);
+                AP_Mission_Table::pack_entry(data + offset, i, block, items[i].record.bytes,
+                                             params + block * AP_Mission_Table::BLOCK_BYTES);
+            }
             slot_count++;
         }
     }

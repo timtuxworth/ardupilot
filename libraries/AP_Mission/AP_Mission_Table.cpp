@@ -35,6 +35,23 @@ void AP_Mission_Table::pack_entry(uint8_t *out, uint16_t item, uint8_t block, co
     memcpy(out, &entry, sizeof(entry));
 }
 
+static constexpr uint32_t ALTITUDE_TAG = 0x31544C41U; // "ALT1"
+
+AP_Mission_Table::Entry AP_Mission_Table::make_altitude(uint16_t item, const uint8_t *record, uint32_t altitude_bits)
+{
+    const uint32_t payload[2] = {ALTITUDE_TAG, altitude_bits};
+    Entry entry = make_entry(item, 1, record, reinterpret_cast<const uint8_t *>(payload));
+    // Never let a parameter-only reader treat this as the second block.
+    entry.check = ~entry.check;
+    return entry;
+}
+
+void AP_Mission_Table::pack_altitude(uint8_t *out, uint16_t item, const uint8_t *record, uint32_t altitude_bits)
+{
+    const Entry entry = make_altitude(item, record, altitude_bits);
+    memcpy(out, &entry, sizeof(entry));
+}
+
 void AP_Mission_Table::pack_trailer(uint8_t *out, uint16_t entries)
 {
     const uint32_t magic = TABLE_MAGIC;
@@ -124,15 +141,18 @@ bool AP_Mission_Table::locate(uint16_t item, uint16_t &first, uint16_t &count, b
         if (entry.item() != item) {
             break;
         }
-        exact = exact && entry.block() == count;
+        exact = exact && (count == 0 || entry.block() == 1);
         count++;
     }
     return true;
 }
 
-AP_Mission_Table::Result AP_Mission_Table::find(uint16_t item, const uint8_t *record, uint8_t *data, uint8_t &blocks) const
+AP_Mission_Table::Result AP_Mission_Table::find(uint16_t item, const uint8_t *record, uint8_t *data, uint8_t &blocks, uint32_t *altitude_bits) const
 {
     blocks = 0;
+    if (altitude_bits != nullptr) {
+        *altitude_bits = 0;
+    }
     if (_entries == 0) {
         return Result::ABSENT;
     }
@@ -140,29 +160,28 @@ AP_Mission_Table::Result AP_Mission_Table::find(uint16_t item, const uint8_t *re
     if (!lower_bound(2U * item, slot)) {
         return Result::IO_ERROR;
     }
-    for (uint8_t block = 0; block < MAX_BLOCKS; block++) {
-        const uint16_t want = 2U * item + block;
-        bool found = false;
-        for (; slot < _entries && !found; slot++) {
-            Entry entry;
-            if (!read_slot(slot, entry)) {
-                return Result::IO_ERROR;
-            }
-            if (entry.key() > want) {
-                // the next block, if any, starts at this slot
-                break;
-            }
-            if (entry.key() == want && entry.check == entry_check(record, entry.item_block, entry.payload)) {
-                memcpy(data + block * BLOCK_BYTES, entry.payload, BLOCK_BYTES);
-                found = true;
-            }
+    for (; slot < _entries; slot++) {
+        Entry entry;
+        if (!read_slot(slot, entry)) {
+            return Result::IO_ERROR;
         }
-        if (!found) {
+        if (entry.item() != item) {
             break;
         }
-        blocks++;
+        const uint16_t check = entry_check(record, entry.item_block, entry.payload);
+        if (entry.block() == blocks && entry.check == check) {
+            memcpy(data + blocks * BLOCK_BYTES, entry.payload, BLOCK_BYTES);
+            blocks++;
+        } else if (altitude_bits != nullptr && entry.block() == 1 && entry.check == uint16_t(~check) &&
+                   memcmp(entry.payload, &ALTITUDE_TAG, sizeof(ALTITUDE_TAG)) == 0) {
+            memcpy(altitude_bits, entry.payload + sizeof(ALTITUDE_TAG), sizeof(*altitude_bits));
+            break;
+        }
+        if (blocks == MAX_BLOCKS && altitude_bits == nullptr) {
+            break;
+        }
     }
-    return blocks == 0 ? Result::ABSENT : Result::FOUND;
+    return blocks || (altitude_bits != nullptr && *altitude_bits != 0) ? Result::FOUND : Result::ABSENT;
 }
 
 bool AP_Mission_Table::fits(uint16_t item, uint8_t blocks, uint32_t records_end) const
@@ -218,10 +237,11 @@ bool AP_Mission_Table::insert_slot(uint16_t slot, const Entry &entry)
     return write_slot(slot, entry);
 }
 
-bool AP_Mission_Table::set(uint16_t item, const uint8_t *record, const uint8_t *data, uint8_t blocks, uint32_t records_end)
+bool AP_Mission_Table::set(uint16_t item, const uint8_t *record, const uint8_t *data, uint8_t blocks, uint32_t records_end, uint32_t altitude_bits)
 {
-    if (blocks == 0 || blocks > MAX_BLOCKS || item == 0 || item > MAX_ITEM ||
-        !fits(item, blocks, records_end)) {
+    const uint8_t slots = blocks + unsigned(altitude_bits != 0);
+    if (slots == 0 || blocks > MAX_BLOCKS || item == 0 || item > MAX_ITEM ||
+        !fits(item, slots, records_end)) {
         return false;
     }
     uint16_t first = 0;
@@ -234,10 +254,14 @@ bool AP_Mission_Table::set(uint16_t item, const uint8_t *record, const uint8_t *
     } else {
         first = 0;
     }
-    if (exact && count == blocks) {
+    const auto entry_at = [&](uint8_t block) {
+        return block == blocks ? make_altitude(item, record, altitude_bits) :
+               make_entry(item, block, record, data + block * BLOCK_BYTES);
+    };
+    if (exact && count == slots) {
         // the same slots: replace them where they are
-        for (uint8_t block = 0; block < blocks; block++) {
-            if (!write_slot(first + block, make_entry(item, block, record, data + block * BLOCK_BYTES))) {
+        for (uint8_t block = 0; block < slots; block++) {
+            if (!write_slot(first + block, entry_at(block))) {
                 return false;
             }
         }
@@ -251,8 +275,8 @@ bool AP_Mission_Table::set(uint16_t item, const uint8_t *record, const uint8_t *
             return false;
         }
     }
-    for (uint8_t block = 0; block < blocks; block++) {
-        if (!insert_slot(first + block, make_entry(item, block, record, data + block * BLOCK_BYTES))) {
+    for (uint8_t block = 0; block < slots; block++) {
+        if (!insert_slot(first + block, entry_at(block))) {
             return false;
         }
     }
