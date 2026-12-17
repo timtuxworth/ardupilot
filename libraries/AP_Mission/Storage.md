@@ -106,6 +106,15 @@ commands per call a 16000-item mission takes about 12 s to index after
 boot or after a whole-mission replacement. The index uses about 120 bytes
 of RAM and nothing in storage.
 
+Known limitation: an RTL or return-path request made before the index is
+complete does not use the mission's landing sequence or return path. It
+behaves as a plain RTL. This only matters for large missions in the first
+seconds after boot or after a whole-mission replacement, since a small
+mission is indexed within a few scheduler calls. Waiting for the index
+would delay the failsafe instead, and scanning a bounded number of
+commands directly would read the card from the main thread on large SD
+missions.
+
 Reading the card on the calling thread was tried on hardware and stalled
 the main loop on the filesystem lock held by the IO thread, enough for
 the watchdog to reset the board during a large upload.
