@@ -432,6 +432,7 @@ private:
     bool verify_loiter_unlimited();
     bool verify_loiter_time();
     bool verify_wait_delay();
+    bool verify_within_distance();
     bool verify_yaw();
 
     void failsafe_sensors_check(void);
@@ -521,6 +522,7 @@ private:
 #endif
     void do_nav_delay(const AP_Mission::Mission_Command& cmd);
     void do_wait_delay(const AP_Mission::Mission_Command& cmd);
+    void do_within_distance(const AP_Mission::Mission_Command& cmd);
     void do_yaw(const AP_Mission::Mission_Command& cmd);
     void do_change_speed(const AP_Mission::Mission_Command& cmd);
     void do_set_home(const AP_Mission::Mission_Command& cmd);

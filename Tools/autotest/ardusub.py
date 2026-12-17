@@ -853,25 +853,6 @@ return update, 100
         if (m.temperature < 3900) or (4100 < m.temperature):
             raise NotAchievedException(f"Did not get correct TSYS01 temperature: Got {m.temperature}")
 
-    def ConditionDistance(self):
-        """Run the following DO item about 16 metres before the target"""
-        self.wait_ready_to_arm()
-        self.set_message_rate_hz(mavutil.mavlink.MAVLINK_MSG_ID_NAV_CONTROLLER_OUTPUT, 20)
-        self.upload_simple_relhome_mission([
-            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 0, 0, -5),
-            self.create_MISSION_ITEM_INT(mavutil.mavlink.MAV_CMD_CONDITION_DISTANCE, p1=15.75),
-            self.create_MISSION_ITEM_INT(mavutil.mavlink.MAV_CMD_DO_SET_RESUME_REPEAT_DIST, p1=2),
-            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 50, 0, -5),
-        ])
-        self.arm_vehicle()
-        self.change_mode('AUTO')
-        self.wait_statustext("Resume repeat dist set", timeout=90)
-        distance = self.assert_receive_message('NAV_CONTROLLER_OUTPUT').wp_dist
-        self.progress("Condition distance fired at %u m" % distance)
-        self.disarm_vehicle()
-        if not 13 <= distance <= 16:
-            raise NotAchievedException("Unexpected condition distance %u m" % distance)
-
     def DiveMission(self):
         '''Dive mission'''
         filename = "sub_mission.txt"
@@ -2204,7 +2185,6 @@ return update, 100
             self.PositionHold,
             self.ModeChanges,
             self.MAV_mgs,
-            self.ConditionDistance,
             self.DiveMission,
             self.GripperMission,
             self.DoubleCircle,

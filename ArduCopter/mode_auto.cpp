@@ -862,7 +862,7 @@ bool ModeAuto::start_command(const AP_Mission::Mission_Command& cmd)
         break;
 
     case MAV_CMD_CONDITION_DISTANCE:             // 114
-        // The distance threshold is read directly from the active command.
+        do_within_distance(cmd);
         break;
 
     case MAV_CMD_CONDITION_YAW:             // 115
@@ -1098,7 +1098,7 @@ bool ModeAuto::verify_command(const AP_Mission::Mission_Command& cmd)
         break;
 
     case MAV_CMD_CONDITION_DISTANCE:
-        cmd_complete = wp_distance_m() < cmd.content.distance.meters;
+        cmd_complete = verify_within_distance();
         break;
 
     case MAV_CMD_CONDITION_YAW:
@@ -2037,6 +2037,11 @@ void ModeAuto::do_wait_delay(const AP_Mission::Mission_Command& cmd)
     condition_value = cmd.content.delay.seconds * 1000;     // convert seconds to milliseconds
 }
 
+void ModeAuto::do_within_distance(const AP_Mission::Mission_Command& cmd)
+{
+    condition_value  = cmd.content.distance.meters;
+}
+
 void ModeAuto::do_yaw(const AP_Mission::Mission_Command& cmd)
 {
     auto_yaw.set_fixed_yaw_rad(
@@ -2312,6 +2317,15 @@ bool ModeAuto::verify_RTL()
 bool ModeAuto::verify_wait_delay()
 {
     if (millis() - condition_start > (uint32_t)MAX(condition_value,0)) {
+        condition_value = 0;
+        return true;
+    }
+    return false;
+}
+
+bool ModeAuto::verify_within_distance()
+{
+    if (wp_distance_m() < MAX(condition_value,0)) {
         condition_value = 0;
         return true;
     }
