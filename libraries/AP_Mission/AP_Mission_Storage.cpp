@@ -179,9 +179,7 @@ void AP_Mission_Storage::io_service()
         last_change_ms = now_ms;
     } else if (last_change_ms != 0 && now_ms - last_change_ms > 2000U) {
         last_change_ms = 0;
-        GCS_SEND_TEXT(MAV_SEVERITY_INFO, "MsnPg h%u m%u ra%u to%u max%uus avg%uus",
-                      unsigned(st.hits), unsigned(st.misses), unsigned(st.readaheads), unsigned(st.timeouts),
-                      unsigned(st.max_wait_us), unsigned(st.misses != 0 ? st.total_wait_us / st.misses : 0));
+        GCS_SEND_TEXT(MAV_SEVERITY_INFO, "MsnPg h%u m%u ra%u to%u mx%uus", unsigned(st.hits), unsigned(st.misses), unsigned(st.readaheads), unsigned(st.timeouts), unsigned(st.max_wait_us));
     }
 }
 #endif // AP_MISSION_PAGED_STORAGE
