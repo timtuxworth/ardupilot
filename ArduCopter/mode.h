@@ -710,7 +710,6 @@ private:
 #endif
     void do_nav_delay(const AP_Mission::Mission_Command& cmd);
     void do_wait_delay(const AP_Mission::Mission_Command& cmd);
-    void do_within_distance(const AP_Mission::Mission_Command& cmd);
     void do_yaw(const AP_Mission::Mission_Command& cmd);
     void do_change_speed(const AP_Mission::Mission_Command& cmd);
     void do_set_home(const AP_Mission::Mission_Command& cmd);
@@ -737,7 +736,6 @@ private:
     bool verify_loiter_to_alt() const;
     bool verify_RTL();
     bool verify_wait_delay();
-    bool verify_within_distance();
     bool verify_yaw();
     bool verify_nav_wp(const AP_Mission::Mission_Command& cmd);
     bool verify_circle(const AP_Mission::Mission_Command& cmd);
