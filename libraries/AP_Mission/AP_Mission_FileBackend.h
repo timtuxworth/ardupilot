@@ -117,7 +117,7 @@ private:
     mutable uint32_t _write_gen;
     uint32_t _durable_gen;
     uint32_t _fail_count;
-    uint32_t _last_clean_ms;
+    mutable uint32_t _last_write_ms;
     uint32_t _last_fail_ms;
     uint32_t _last_wanted;
     uint32_t _now_ms;       // time of the current service() call

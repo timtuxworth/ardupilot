@@ -228,18 +228,41 @@ TEST(MissionFileBackend, ServiceWritesThenSyncs)
     const uint8_t v = 1;
     ASSERT_TRUE(b->write(2 * PAGE, &v, 1));
     ASSERT_TRUE(b->write(0, &v, 1));
-    // lowest page first, and not before the clean delay
-    b->service(500);
+    // lowest page first, and not before the file has been idle
+    b->service(AP_MISSION_WRITEBACK_IDLE_MS - 1);
     EXPECT_TRUE(io.writes.empty());
-    b->service(2000);
-    ASSERT_EQ(1u, io.writes.size());
-    EXPECT_EQ(0u, io.writes[0]);
-    b->service(2000);
+    b->service(AP_MISSION_WRITEBACK_IDLE_MS);
     ASSERT_EQ(2u, io.writes.size());
+    EXPECT_EQ(0u, io.writes[0]);
     EXPECT_EQ(2u, io.writes[1]);
     // the sync follows the write of the last dirty page
     EXPECT_EQ(1u, io.syncs);
     b->service(2000);
+    EXPECT_EQ(1u, io.syncs);
+}
+
+// pages are held back while writes keep arriving, and go out soon after
+// the last one
+TEST(MissionFileBackend, WriteBackWaitsForIdle)
+{
+    MemIO io(2 * PAGE);
+    auto b = make(io, 2);
+    const uint8_t v = 1;
+    // load the page first, so the misses do not run service() on the real clock
+    uint8_t r;
+    ASSERT_TRUE(b->read(0, &r, 1));
+    constexpr uint32_t write_interval_ms = 50;
+    static_assert(write_interval_ms < AP_MISSION_WRITEBACK_IDLE_MS, "writes must arrive faster than the idle time");
+    uint32_t now = 1000;
+    for (int i = 0; i < 50; i++) {
+        b->service(now);
+        ASSERT_TRUE(b->write(i, &v, 1));
+        now += write_interval_ms;
+    }
+    b->service(now);
+    EXPECT_TRUE(io.writes.empty());
+    b->service(now + AP_MISSION_WRITEBACK_IDLE_MS);
+    EXPECT_EQ(1u, io.writes.size());
     EXPECT_EQ(1u, io.syncs);
 }
 

@@ -91,8 +91,13 @@ touches the file:
   waits on the filesystem lock.
 - The page table lock is not held across file access. Dirty pages are
   written from a copy, so callers can keep editing.
-- The IO thread writes dirty pages, syncs once none are left and reads
-  ahead on a forward scan, never past the end of the file.
+- The IO thread writes dirty pages once nothing has written to the file
+  for `AP_MISSION_WRITEBACK_IDLE_MS`, so an edit is on the card within a
+  fraction of a second of the last one. Neither SITL nor ChibiOS flushes
+  the cache on reboot, so a longer delay would lose the end of an upload
+  or a Lua edit that was followed by a power cycle.
+- The IO thread syncs once no dirty page is left, and reads ahead on a
+  forward scan, never past the end of the file.
 - `flush()` returns true only when every write made before it has been
   synced successfully. It waits for a sync that was already running when
   it was called, since that sync may not have covered the caller's writes,
