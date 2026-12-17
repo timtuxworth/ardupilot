@@ -22,7 +22,7 @@ bool AP_Mission_Storage::tail_write(uint32_t distance, const void *data, uint32_
 bool AP_Mission_Storage::read_extension(uint16_t index, const Record &record, Extension &extension, bool &found) const
 {
     found = false;
-    uint8_t data[sizeof(Extension)];
+    uint8_t data[sizeof(Extension)] {};
     uint8_t blocks;
     switch (table.find(index, record.bytes, data, blocks)) {
     case AP_Mission_Table::Result::IO_ERROR:
@@ -36,7 +36,7 @@ bool AP_Mission_Storage::read_extension(uint16_t index, const Record &record, Ex
     // left alone and ignored.
     extension = {};
     memcpy(&extension, data, sizeof(data));
-    found = blocks == Extension::blocks(record.id()) && extension.valid(record.id(), EXTENSION_VERSION);
+    found = blocks == extension.required_blocks(record.id()) && extension.valid(record.id(), EXTENSION_VERSION);
     return true;
 }
 
@@ -55,7 +55,7 @@ bool AP_Mission_Storage::store(uint16_t index, const Record &record, uint16_t co
     }
     const uint16_t new_count = count + unsigned(index == count);
     const uint32_t end = 4U + new_count * sizeof(Record);
-    const uint8_t blocks = extension ? Extension::blocks(record.id()) : 0;
+    const uint8_t blocks = extension ? extension->required_blocks(record.id()) : 0;
     if (!table.fits(index, blocks, end)) {
         GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Mission: no space for extension");
         return false;

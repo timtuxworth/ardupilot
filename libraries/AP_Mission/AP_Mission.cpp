@@ -54,6 +54,39 @@ extern const AP_HAL::HAL& hal;
 #if AP_MISSION_EXTENSIONS_ENABLED
 bool AP_Mission_Storage::Extension::valid(uint16_t command, uint16_t version) const
 {
+    if (version >= 6) {
+        switch (command) {
+        case MAV_CMD_NAV_LAND:
+        case MAV_CMD_NAV_TAKEOFF:
+            return isfinite(param1) && param1 >= 0 && param1 <= UINT16_MAX &&
+                   (is_zero(param3) || (is_equal(param3, 1.0f) && isfinite(param2) && isfinite(param4)));
+        case MAV_CMD_NAV_LOITER_UNLIM:
+        case MAV_CMD_NAV_LOITER_TO_ALT:
+            return isfinite(param1) && param1 >= 0 && param1 <= UINT16_MAX && isfinite(param3);
+        case MAV_CMD_DO_SET_ROI_LOCATION:
+        case MAV_CMD_DO_SET_ROI_NONE:
+        case MAV_CMD_SET_CAMERA_ZOOM:
+        case MAV_CMD_SET_CAMERA_FOCUS:
+        case MAV_CMD_VIDEO_START_CAPTURE:
+        case MAV_CMD_VIDEO_STOP_CAPTURE:
+            return isnan(param1) && is_zero(param3);
+        case MAV_CMD_DO_MOUNT_CONTROL:
+            // The last eight bytes are the two int32 coordinates.
+            return isfinite(param1) && isfinite(param3);
+        case MAV_CMD_NAV_VTOL_TAKEOFF:
+        case MAV_CMD_NAV_VTOL_LAND:
+        case MAV_CMD_DO_SET_ROI:
+            return isfinite(param1) && isfinite(param3);
+        case MAV_CMD_DO_SET_CAM_TRIGG_DIST:
+            return isfinite(param1) && (isnan(param3) || is_zero(param3));
+        case MAV_CMD_DO_GO_AROUND:
+        case MAV_CMD_DO_DIGICAM_CONTROL:
+        case MAV_CMD_DO_FENCE_ENABLE:
+        case MAV_CMD_DO_AUTOTUNE_ENABLE:
+        case MAV_CMD_DO_VTOL_TRANSITION:
+            return isfinite(param1) && is_zero(param3);
+        }
+    }
     if (version >= 5 && isfinite(param1) && isfinite(param3) && is_zero(param3)) {
         switch (command) {
         case MAV_CMD_DO_GUIDED_LIMITS:
@@ -2084,6 +2117,84 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
     }
 
 #if AP_MISSION_EXTENSIONS_ENABLED
+    // Preserve fields that the vehicle does not execute. Keep selectors
+    // normalised in the base record for the existing device handlers.
+    const auto preserve_pair = [&cmd](float first, float second) {
+        if (fpclassify(first) != FP_ZERO || fpclassify(second) != FP_ZERO) {
+            cmd.extension = {first, second, 0, 0};
+            cmd.has_extension = true;
+        }
+    };
+    const auto optional_value = [](float value) { return isnan(value) ? 0.0f : value; };
+    switch (cmd.id) {
+    case MAV_CMD_NAV_LAND:
+    case MAV_CMD_NAV_TAKEOFF: {
+        const bool land = cmd.id == MAV_CMD_NAV_LAND;
+        const float option = land ? packet.param2 : packet.param3;
+        const float yaw = optional_value(packet.param4);
+        const float base_yaw = land && !is_zero(yaw) ? (yaw < 0 ? -1.0f : 1.0f) : 0.0f;
+        if (fpclassify(option) != FP_ZERO || yaw < base_yaw || yaw > base_yaw) {
+            cmd.extension = {packet.param1, 1, option, yaw};
+            cmd.has_extension = true;
+        }
+        break;
+    }
+    case MAV_CMD_NAV_LOITER_UNLIM:
+    case MAV_CMD_NAV_LOITER_TO_ALT: {
+        const float other = cmd.id == MAV_CMD_NAV_LOITER_UNLIM ? optional_value(packet.param4) : packet.param1;
+        if (fpclassify(other) != FP_ZERO) {
+            cmd.extension = {magnitude, other, 0, 0};
+            cmd.has_extension = true;
+        }
+        break;
+    }
+    case MAV_CMD_NAV_VTOL_TAKEOFF:
+        preserve_pair(packet.param2, optional_value(packet.param4));
+        break;
+    case MAV_CMD_NAV_VTOL_LAND:
+        preserve_pair(optional_value(packet.param3), optional_value(packet.param4));
+        break;
+    case MAV_CMD_DO_SET_ROI:
+        preserve_pair(packet.param2, packet.param3);
+        break;
+    case MAV_CMD_DO_GO_AROUND:
+        preserve_scalar(packet.param1, 0);
+        break;
+    case MAV_CMD_DO_SET_CAM_TRIGG_DIST:
+        preserve_pair(packet.param2, isnan(input_packet.param4) ? NAN : 0);
+        break;
+    case MAV_CMD_DO_FENCE_ENABLE:
+    case MAV_CMD_DO_AUTOTUNE_ENABLE:
+    case MAV_CMD_DO_VTOL_TRANSITION:
+        preserve_scalar(packet.param2, 0);
+        break;
+    case MAV_CMD_DO_DIGICAM_CONTROL:
+        if (isfinite(packet.z)) {
+            preserve_scalar(packet.z, 0);
+        }
+        break;
+    case MAV_CMD_DO_MOUNT_CONTROL:
+        if (isfinite(packet.z) && (fpclassify(packet.param4) != FP_ZERO || packet.x != 0 || packet.y != 0 ||
+                                   packet.z < float(MAV_MOUNT_MODE_MAVLINK_TARGETING) ||
+                                   packet.z > float(MAV_MOUNT_MODE_MAVLINK_TARGETING))) {
+            cmd.extension = {packet.param4, packet.z, 0, 0};
+            memcpy(&cmd.extension.param2, &packet.x, sizeof(packet.x));
+            memcpy(&cmd.extension.param4, &packet.y, sizeof(packet.y));
+            cmd.has_extension = true;
+        }
+        break;
+    case MAV_CMD_DO_SET_ROI_LOCATION:
+    case MAV_CMD_DO_SET_ROI_NONE:
+    case MAV_CMD_SET_CAMERA_ZOOM:
+    case MAV_CMD_SET_CAMERA_FOCUS:
+    case MAV_CMD_VIDEO_START_CAPTURE:
+    case MAV_CMD_VIDEO_STOP_CAPTURE:
+        if (isnan(input_packet.param1) || isnan(input_packet.param2) || isnan(input_packet.param3)) {
+            cmd.extension = {NAN, 0, 0, 0};
+            cmd.has_extension = true;
+        }
+        break;
+    }
     // Compare against this vehicle's actual legacy decoder, including
     // float16 rounding, integer truncation and gimbal mode sentinels.
     if (cmd.id == MAV_CMD_NAV_SCRIPT_TIME || cmd.id == MAV_CMD_NAV_ATTITUDE_TIME ||
@@ -2672,6 +2783,71 @@ bool AP_Mission::mission_cmd_to_mavlink_int(const AP_Mission::Mission_Command& c
     }
 
 #if AP_MISSION_EXTENSIONS_ENABLED
+    if (cmd.has_extension) {
+        const auto &ext = cmd.extension;
+        switch (cmd.id) {
+        case MAV_CMD_NAV_TAKEOFF:
+        case MAV_CMD_NAV_LAND:
+            if (!is_zero(ext.param3)) {
+                if (cmd.id == MAV_CMD_NAV_LAND) {
+                    packet.param2 = ext.param2;
+                } else {
+                    packet.param3 = ext.param2;
+                }
+                packet.param4 = ext.param4;
+            }
+            break;
+        case MAV_CMD_NAV_LOITER_UNLIM:
+            packet.param4 = ext.param3;
+            break;
+        case MAV_CMD_NAV_LOITER_TO_ALT:
+            packet.param1 = ext.param3;
+            break;
+        case MAV_CMD_NAV_VTOL_TAKEOFF:
+            packet.param2 = ext.param1;
+            packet.param4 = ext.param3;
+            break;
+        case MAV_CMD_NAV_VTOL_LAND:
+            packet.param3 = ext.param1;
+            packet.param4 = ext.param3;
+            break;
+        case MAV_CMD_DO_SET_ROI:
+            packet.param2 = ext.param1;
+            packet.param3 = ext.param3;
+            break;
+        case MAV_CMD_DO_GO_AROUND:
+        case MAV_CMD_DO_SET_ROI_LOCATION:
+        case MAV_CMD_DO_SET_ROI_NONE:
+            packet.param1 = ext.param1;
+            break;
+        case MAV_CMD_DO_SET_CAM_TRIGG_DIST:
+            packet.param2 = ext.param1;
+            if (isnan(ext.param3)) {
+                packet.param4 = NAN;
+            }
+            break;
+        case MAV_CMD_DO_FENCE_ENABLE:
+        case MAV_CMD_DO_AUTOTUNE_ENABLE:
+        case MAV_CMD_DO_VTOL_TRANSITION:
+        case MAV_CMD_VIDEO_STOP_CAPTURE:
+            packet.param2 = ext.param1;
+            break;
+        case MAV_CMD_SET_CAMERA_ZOOM:
+        case MAV_CMD_SET_CAMERA_FOCUS:
+        case MAV_CMD_VIDEO_START_CAPTURE:
+            packet.param3 = ext.param1;
+            break;
+        case MAV_CMD_DO_DIGICAM_CONTROL:
+            packet.z = ext.param1;
+            break;
+        case MAV_CMD_DO_MOUNT_CONTROL:
+            packet.param4 = ext.param1;
+            packet.z = ext.param3;
+            memcpy(&packet.x, &ext.param2, sizeof(packet.x));
+            memcpy(&packet.y, &ext.param4, sizeof(packet.y));
+            break;
+        }
+    }
     if (cmd.has_extension && (cmd.id == MAV_CMD_NAV_SCRIPT_TIME || cmd.id == MAV_CMD_NAV_ATTITUDE_TIME ||
                               cmd.id == MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW)) {
         packet.param1 = cmd.extension.param1;
