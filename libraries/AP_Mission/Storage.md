@@ -128,9 +128,10 @@ through the IO thread as well.
 ## Command extensions (SITL prototype)
 
 Missions with a legacy equivalent retain the original header and records.
-The reader accepts overlay versions 1 through 4. Version 1 stored turns
-only. Writers select version 2 for loiters, 3 when a waypoint needs an
-extension and 4 when any of the additional commands below needs one.
+The reader accepts overlay versions 1 through 5. Version 1 stored turns
+only. Writers select the highest version required by any extended item.
+Loiters require version 2, waypoints version 3 and the additional command
+groups below versions 4 and 5. An exact base record never raises the version.
 An older prototype that does not recognise the overlay version falls back
 to legacy values for the entire mission, including older command types.
 A mission with CONDITION_GATE uses a separate header policy described below.
@@ -220,6 +221,38 @@ half precision with saturation. A gimbal motion needs a complete valid
 angle or rate pair. Retract and neutral can omit both. The fallback uses
 an invalid pitch when truncating an angle would incorrectly select angle
 mode. Integer-only flags and device IDs remain in the base record.
+
+### Scalar precision in version 5
+
+Each affected item adds one 10-byte block only when its base value would
+change. The first float holds the original scalar in MAVLink units and
+the other float is zero. The command ID identifies the field. All items
+share the same 18-byte footer. A version 4 reader ignores the entire
+version 5 overlay, even the older items in a mixed mission.
+
+| Command | Wire field | Accepted range | Base record on downgrade |
+| --- | --- | --- | --- |
+| DO_GUIDED_LIMITS | p1 timeout | 0–65535 s | Whole seconds rounded up, zero remains unlimited |
+| DO_SET_RESUME_REPEAT_DIST | p1 distance | 0–65535 m | Whole metres |
+| NAV_ALTITUDE_WAIT | p3 wiggle interval | 0–255 s | Whole seconds |
+| NAV_PAYLOAD_PLACE | p1 descent limit | 0–655.35 m | Whole centimetres, minimum one for positive values |
+| DO_ENGINE_CONTROL | p3 height delay | 0–655.35 m | Whole centimetres, minimum one for positive values |
+| DO_SET_ROI_WPNEXT_OFFSET | p7 yaw offset | −327.68–327.67 degrees | Signed whole centidegrees |
+
+A downgrade can lengthen a guided timeout or turn a subsecond wiggle
+interval into zero. Check those approximations before changing firmware.
+Guided limits and wiggle timers use milliseconds on the new firmware.
+The pitch and roll offsets in p5 and p6 are integers on MISSION_ITEM_INT.
+
+Run `Tools/autotest/mission_command_audit.py build/sitl/bin/arduplane plane.csv`
+from the repository root with MAVLink 2 enabled, the pinned dialect XML
+available and pymavlink installed. Select the matching model for another
+vehicle with `--model quad`, `--model rover` or `--model vectored`.
+Choose a free SITL instance with `--instance`. A run reports accepted
+and rejected vectors, field changes and measured block sizes. Use
+`--expect reference.csv` to fail on changes relative to an independently
+reviewed result for that vehicle. A mixed upload is checked after reboot.
+These disarmed storage tests do not demonstrate command execution.
 
 ### Location commands above 255
 
