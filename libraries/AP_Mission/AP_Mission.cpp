@@ -54,6 +54,20 @@ extern const AP_HAL::HAL& hal;
 #if AP_MISSION_EXTENSIONS_ENABLED
 bool AP_Mission_Storage::Extension::valid(uint16_t command, uint16_t version) const
 {
+    if (version >= 5 && isfinite(param1) && isfinite(param3) && is_zero(param3)) {
+        switch (command) {
+        case MAV_CMD_DO_GUIDED_LIMITS:
+        case MAV_CMD_DO_SET_RESUME_REPEAT_DIST:
+            return param1 >= 0 && param1 <= UINT16_MAX;
+        case MAV_CMD_NAV_ALTITUDE_WAIT:
+            return param1 >= 0 && param1 <= UINT8_MAX;
+        case MAV_CMD_DO_ENGINE_CONTROL:
+        case MAV_CMD_NAV_PAYLOAD_PLACE:
+            return param1 >= 0 && param1 <= 655.35f;
+        case MAV_CMD_DO_SET_ROI_WPNEXT_OFFSET:
+            return param1 >= -327.68f && param1 <= 327.67f;
+        }
+    }
     if (version >= 4) {
         switch (command) {
         case MAV_CMD_NAV_SCRIPT_TIME:
@@ -1352,6 +1366,24 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
 #if AP_MISSION_EXTENSIONS_ENABLED
     // Keep the integer base for downgrade and add a block only if the
     // magnitude would be truncated. Validate before narrowing to uint16.
+    // Compare exact float32 values after decoding the legacy field.
+    // A tiny positive timeout is distinct from the unlimited zero sentinel.
+    const auto preserve_scalar = [&cmd](float value, float legacy) {
+        if (value < legacy || value > legacy) {
+            cmd.extension = {value, 0, 0, 0};
+            cmd.has_extension = true;
+        }
+    };
+    // A legacy download multiplied by 100 can fall just below its
+    // integer value. Recover that exact representation before truncation.
+    const auto scaled_legacy = [](float value) -> int32_t {
+        const int32_t nearest = roundf(value * 100);
+        const float decoded = nearest * 0.01f;
+        if (value < decoded || value > decoded) {
+            return int32_t(value * 100);
+        }
+        return nearest;
+    };
     float magnitude = 0;
     switch (cmd.id) {
     case MAV_CMD_NAV_LOITER_UNLIM:
@@ -1733,7 +1765,16 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
 #endif
 
     case MAV_CMD_DO_GUIDED_LIMITS:                      // MAV ID: 222
+#if AP_MISSION_EXTENSIONS_ENABLED
+        if (packet.param1 < 0 || packet.param1 > UINT16_MAX) {
+            return MAV_MISSION_INVALID_PARAM1;
+        }
+        // Keep a positive limit on downgrade. Zero would disable it.
+        cmd.p1 = ceilf(packet.param1);
+        preserve_scalar(packet.param1, cmd.p1);
+#else
         cmd.p1 = packet.param1;                         // max time in seconds the external controller will be allowed to control the vehicle
+#endif
         cmd.content.guided_limits.alt_min = packet.param2;  // min alt below which the command will be aborted.  0 for no lower alt limit
         cmd.content.guided_limits.alt_max = packet.param3;  // max alt above which the command will be aborted.  0 for no upper alt limit
         cmd.content.guided_limits.horiz_max = packet.param4;// max horizontal distance the vehicle can move before the command will be aborted.  0 for no horizontal limit
@@ -1746,6 +1787,12 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
     case MAV_CMD_NAV_ALTITUDE_WAIT:                     // MAV ID: 83
         cmd.content.altitude_wait.altitude = packet.param1;
         cmd.content.altitude_wait.descent_rate = packet.param2;
+#if AP_MISSION_EXTENSIONS_ENABLED
+        if (packet.param3 < 0 || packet.param3 > UINT8_MAX) {
+            return MAV_MISSION_INVALID_PARAM3;
+        }
+        preserve_scalar(packet.param3, floorf(packet.param3));
+#endif
         cmd.content.altitude_wait.wiggle_time = packet.param3;
         break;
 
@@ -1767,13 +1814,31 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
     case MAV_CMD_DO_ENGINE_CONTROL:
         cmd.content.do_engine_control.start_control = (packet.param1>0);
         cmd.content.do_engine_control.cold_start = (packet.param2>0);
+#if AP_MISSION_EXTENSIONS_ENABLED
+        if (packet.param3 < 0 || packet.param3 > 655.35f) {
+            return MAV_MISSION_INVALID_PARAM3;
+        }
+        // Keep a nonzero legacy limit even below one centimetre.
+        cmd.content.do_engine_control.height_delay_cm = packet.param3 > 0 ? MAX(1, scaled_legacy(packet.param3)) : 0;
+        preserve_scalar(packet.param3, cmd.content.do_engine_control.height_delay_cm * 0.01f);
+#else
         cmd.content.do_engine_control.height_delay_cm = packet.param3*100;
+#endif
         cmd.content.do_engine_control.allow_disarmed_start = (((uint32_t)packet.param4) & ENGINE_CONTROL_OPTIONS_ALLOW_START_WHILE_DISARMED) != 0;
         break;
 
 #if AP_MISSION_NAV_PAYLOAD_PLACE_ENABLED
     case MAV_CMD_NAV_PAYLOAD_PLACE:
+#if AP_MISSION_EXTENSIONS_ENABLED
+        if (packet.param1 < 0 || packet.param1 > 655.35f) {
+            return MAV_MISSION_INVALID_PARAM1;
+        }
+        // Keep a nonzero legacy limit even below one centimetre.
+        cmd.p1 = packet.param1 > 0 ? MAX(1, scaled_legacy(packet.param1)) : 0;
+        preserve_scalar(packet.param1, cmd.p1 * 0.01f);
+#else
         cmd.p1 = packet.param1*100; // copy max-descend parameter (m->cm)
+#endif
         break;
 #endif
 
@@ -1791,6 +1856,12 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
         break;
 
     case MAV_CMD_DO_SET_RESUME_REPEAT_DIST:
+#if AP_MISSION_EXTENSIONS_ENABLED
+        if (packet.param1 < 0 || packet.param1 > UINT16_MAX) {
+            return MAV_MISSION_INVALID_PARAM1;
+        }
+        preserve_scalar(packet.param1, floorf(packet.param1));
+#endif
         cmd.p1 = packet.param1; // Resume repeat distance (m)
         break;
 
@@ -1952,10 +2023,24 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
 
 #if AP_MISSION_MAV_CMD_DO_SET_ROI_WPNEXT_OFFSET_ENABLED
     case MAV_CMD_DO_SET_ROI_WPNEXT_OFFSET:
+#if AP_MISSION_EXTENSIONS_ENABLED
+        if (packet.x < -327 || packet.x > 327) {
+            return MAV_MISSION_INVALID_PARAM5_X;
+        }
+        if (packet.y < -327 || packet.y > 327) {
+            return MAV_MISSION_INVALID_PARAM6_Y;
+        }
+        if (!isfinite(packet.z) || packet.z < -327.68f || packet.z > 327.67f) {
+            return MAV_MISSION_INVALID_PARAM7;
+        }
+        cmd.content.wpnext_offset.yaw_offset_cd = scaled_legacy(packet.z);
+        preserve_scalar(packet.z, cmd.content.wpnext_offset.yaw_offset_cd * 0.01f);
+#else
+        cmd.content.wpnext_offset.yaw_offset_cd = packet.z * 100;
+#endif
         cmd.content.wpnext_offset.gimbal_id = packet.param1;
         cmd.content.wpnext_offset.roll_offset_cd = packet.y * 100;
         cmd.content.wpnext_offset.pitch_offset_cd = packet.x * 100;
-        cmd.content.wpnext_offset.yaw_offset_cd = packet.z * 100;
         break;
 #endif  // AP_MISSION_MAV_CMD_DO_SET_ROI_WPNEXT_OFFSET_ENABLED
 
@@ -2396,7 +2481,7 @@ bool AP_Mission::mission_cmd_to_mavlink_int(const AP_Mission::Mission_Command& c
 #endif
 
     case MAV_CMD_DO_GUIDED_LIMITS:                      // MAV ID: 222
-        packet.param1 = cmd.p1;                         // max time in seconds the external controller will be allowed to control the vehicle
+        packet.param1 = cmd.precise_p1();                         // max time in seconds the external controller will be allowed to control the vehicle
         packet.param2 = cmd.content.guided_limits.alt_min;  // min alt below which the command will be aborted.  0 for no lower alt limit
         packet.param3 = cmd.content.guided_limits.alt_max;  // max alt above which the command will be aborted.  0 for no upper alt limit
         packet.param4 = cmd.content.guided_limits.horiz_max;// max horizontal distance the vehicle can move before the command will be aborted.  0 for no horizontal limit
@@ -2413,7 +2498,7 @@ bool AP_Mission::mission_cmd_to_mavlink_int(const AP_Mission::Mission_Command& c
     case MAV_CMD_NAV_ALTITUDE_WAIT:                     // MAV ID: 83
         packet.param1 = cmd.content.altitude_wait.altitude;
         packet.param2 = cmd.content.altitude_wait.descent_rate;
-        packet.param3 = cmd.content.altitude_wait.wiggle_time;
+        packet.param3 = cmd.precise_scalar(cmd.content.altitude_wait.wiggle_time);
         break;
 
     case MAV_CMD_NAV_VTOL_TAKEOFF:
@@ -2430,7 +2515,7 @@ bool AP_Mission::mission_cmd_to_mavlink_int(const AP_Mission::Mission_Command& c
     case MAV_CMD_DO_ENGINE_CONTROL:
         packet.param1 = cmd.content.do_engine_control.start_control?1:0;
         packet.param2 = cmd.content.do_engine_control.cold_start?1:0;
-        packet.param3 = cmd.content.do_engine_control.height_delay_cm*0.01f;
+        packet.param3 = cmd.precise_scalar(cmd.content.do_engine_control.height_delay_cm * 0.01f);
         if (cmd.content.do_engine_control.allow_disarmed_start) {
             packet.param4 = ENGINE_CONTROL_OPTIONS_ALLOW_START_WHILE_DISARMED;
         }
@@ -2438,7 +2523,7 @@ bool AP_Mission::mission_cmd_to_mavlink_int(const AP_Mission::Mission_Command& c
 
 #if AP_MISSION_NAV_PAYLOAD_PLACE_ENABLED
     case MAV_CMD_NAV_PAYLOAD_PLACE:
-        packet.param1 = cmd.p1*0.01f; // copy max-descend parameter (cm->m)
+        packet.param1 = cmd.payload_descent_m();
         break;
 #endif
 
@@ -2456,7 +2541,7 @@ bool AP_Mission::mission_cmd_to_mavlink_int(const AP_Mission::Mission_Command& c
         break;
 
     case MAV_CMD_DO_SET_RESUME_REPEAT_DIST:
-        packet.param1 = cmd.p1; // Resume repeat distance (m)
+        packet.param1 = cmd.precise_p1(); // Resume repeat distance (m)
         break;
 
     case MAV_CMD_DO_SEND_SCRIPT_MESSAGE:
@@ -2543,7 +2628,7 @@ bool AP_Mission::mission_cmd_to_mavlink_int(const AP_Mission::Mission_Command& c
         packet.param1 = cmd.content.wpnext_offset.gimbal_id;
         packet.y = cmd.content.wpnext_offset.roll_offset_cd * 0.01;
         packet.x = cmd.content.wpnext_offset.pitch_offset_cd * 0.01;
-        packet.z = cmd.content.wpnext_offset.yaw_offset_cd * 0.01;
+        packet.z = cmd.precise_scalar(cmd.content.wpnext_offset.yaw_offset_cd * 0.01f);
         break;
 #endif  // AP_MISSION_MAV_CMD_DO_SET_ROI_WPNEXT_OFFSET_ENABLED
 
