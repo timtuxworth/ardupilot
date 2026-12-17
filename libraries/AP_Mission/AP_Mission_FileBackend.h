@@ -13,6 +13,11 @@
 #include "AP_Mission_config.h"
 #include <AP_HAL/AP_HAL.h>
 
+#ifndef AP_MISSION_PAGE_SIZE
+// bytes per cache page; larger pages mean fewer SD reads for a scan
+#define AP_MISSION_PAGE_SIZE 4096
+#endif // AP_MISSION_PAGE_SIZE
+
 #ifndef AP_MISSION_CACHE_PAGES
 #define AP_MISSION_CACHE_PAGES 4
 #endif
@@ -32,7 +37,7 @@ public:
 
 class AP_Mission_FileBackend final : public AP_Mission_Backend {
 public:
-    static constexpr uint32_t PAGE_SIZE = 1024;
+    static constexpr uint32_t PAGE_SIZE = AP_MISSION_PAGE_SIZE;
 
     // service_inline: callers run service() themselves instead of waiting
     // for another thread. For single-threaded tests.
