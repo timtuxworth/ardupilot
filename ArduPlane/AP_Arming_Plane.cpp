@@ -437,6 +437,10 @@ bool AP_Arming_Plane::mission_checks(bool report)
             ret = false;
             check_failed(Check::MISSION, report, "Mission is being indexed");
         }
+        if (land_start == AP_Mission::ScanResult::FAILED || return_path == AP_Mission::ScanResult::FAILED) {
+            ret = false;
+            check_failed(Check::MISSION, report, "Mission index unavailable");
+        }
     }
 #if HAL_QUADPLANE_ENABLED
     if (plane.quadplane.available()) {
@@ -447,6 +451,10 @@ bool AP_Arming_Plane::mission_checks(bool report)
         case AP_Mission::ScanResult::PENDING:
             ret = false;
             check_failed(Check::MISSION, report, "Mission is being indexed");
+            break;
+        case AP_Mission::ScanResult::FAILED:
+            ret = false;
+            check_failed(Check::MISSION, report, "Mission index unavailable");
             break;
         case AP_Mission::ScanResult::FOUND: {
             const float tecs_land_speed = plane.TECS_controller.get_land_airspeed();

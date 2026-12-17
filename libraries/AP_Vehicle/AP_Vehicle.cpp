@@ -710,7 +710,7 @@ const AP_Scheduler::Task AP_Vehicle::scheduler_tasks[] = {
     SCHED_TASK(accel_cal_update,                                                      10, 100, 245),
 #endif
 #if AP_MISSION_ENABLED
-    SCHED_TASK(update_mission_index,                                                  20, 300, 247),
+    SCHED_TASK(update_mission_index,                                                  20, 5000, 247),
 #endif
 #if AP_FENCE_ENABLED
     SCHED_TASK_CLASS(AC_Fence,     &vehicle.fence,          update,                   10, 100, 248),

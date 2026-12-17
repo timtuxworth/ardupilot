@@ -88,7 +88,7 @@ bool AP_Mission::commit_upload()
         return false;
     }
     _storage.load_extensions(upload_size);
-    index_reset();
+    _index.reset();
     _last_change_time_ms = AP_HAL::millis();
     return true;
 }
