@@ -40,6 +40,15 @@ needs a separate compatibility decision. A reader for legacy data only
 solves the upgrade direction. Do not automatically convert a legacy mission
 on boot or on an ordinary edit.
 
+Changing `BRD_SD_MISSION` between internal flash and a microSD file keeps
+the mission but not its extension values. A new file is seeded from the
+internal area, where extensions sit at a different place than in the
+file, so an item that used them reads back with its base values. Writing
+the mission again restores them. Returning to the previous setting finds
+the original mission and its extensions intact. A size of 64 KiB or less
+is one byte short of 64 KiB, as before, so earlier firmware finds the
+footer where it expects it.
+
 ## Layers
 
 Flight code and the MAVLink protocol code see only `AP_Mission` and
@@ -60,7 +69,9 @@ durability barrier is `flush()`: every earlier write is on the medium
 when it returns.
 
 `AP_Mission_Tail` is a container for per-record supplements, each with a
-CRC of its own record. It has unit tests but nothing uses it yet. It is
+CRC of its own record. A failed read leaves its entries alone; only a
+stack that cannot be followed is cleared. It has unit tests but nothing
+uses it yet. It is
 intended to replace the whole-mission CRC32 footer described under
 "Storage and integrity".
 
@@ -81,39 +92,61 @@ touches the file:
 - The page table lock is not held across file access. Dirty pages are
   written from a copy, so callers can keep editing.
 - The IO thread writes dirty pages, syncs once none are left and reads
-  ahead on a forward scan. `flush()` forces all of that and waits.
+  ahead on a forward scan, never past the end of the file.
+- `flush()` returns true only when every write made before it has been
+  synced successfully. It waits for a sync that was already running when
+  it was called, since that sync may not have covered the caller's writes,
+  and returns false if a write or sync fails meanwhile or on timeout.
 
 ### Whole-mission scans
 
-Callers do not loop over commands. `AP_Mission` keeps a small index of
-what the mission contains (counts of the commands the arming checks ask
-about, the positions of DO_LAND_START, DO_RETURN_PATH_START and landing
-commands, zero-altitude takeoffs, terrain-relative items) and answers
-`find_item()`, `find_zero_alt_takeoff()` and `shortest_land_leg_m()` from
-it with FOUND, NOT_FOUND or PENDING.
+Callers do not loop over commands. `AP_Mission_Index` keeps a small index
+of what the mission contains (counts of the commands the arming checks ask
+about, the positions of up to `AP_MISSION_INDEX_LIST_MAX` DO_LAND_START and
+DO_RETURN_PATH_START commands, the shortest landing leg, zero-altitude
+takeoffs, terrain-relative items). `AP_Mission` answers `find_item()`,
+`find_zero_alt_takeoff()` and `shortest_land_leg_m()` from it with FOUND,
+NOT_FOUND, PENDING or FAILED. It reads items through a callback, so it
+has no storage of its own and is unit tested without a vehicle.
 
-The index is built `AP_MISSION_INDEX_STEP_ITEMS` commands at a time by the
-`update_mission_index` scheduler task, so no single call reads much of the
-card. Every single-item write adjusts it (reading the item it replaces
-first); init, clear, a committed upload and a truncate below the built
-position restart the build. While it is built, pre-arm reports
-"Mission is being indexed", and the landing sequence searches find nothing
-rather than wait, so an RTL in that time runs without the landing sequence.
+The index is built by the `update_mission_index` scheduler task, which
+reads items until its time budget is spent (`AP_MISSION_INDEX_DISARMED_US`,
+or `AP_MISSION_INDEX_ARMED_US` when armed; the clock is checked every
+`AP_MISSION_INDEX_STEP_ITEMS` items), so no single call reads much of the
+card. Every single-item write adjusts it, reading the item it replaces
+first, and rechecks the landing leg that item ends. Init, clear, a
+committed upload, and a truncate below the built position restart the
+build.
+
+While the build is incomplete, pre-arm reports "Mission is being
+indexed". The shortest landing leg is only reported once every item has
+been seen, because a partial minimum is not an answer.
+
+Two conditions are failures, not waiting:
+
+- An item that cannot be read is retried (once a second, three times),
+  reported as "Mission item N unreadable" at arming, and retried every
+  five seconds, so the index recovers when the card does.
+- More than `AP_MISSION_INDEX_LIST_MAX` DO_LAND_START or
+  DO_RETURN_PATH_START commands cannot be listed. Pre-arm names the
+  command ("Over 16 DO_LAND_START items") and a search warns and finds
+  nothing, rather than choosing among a partial list.
 
 The build cannot run on the IO thread, because the file backend waits for
-that thread, so `AP_Vehicle` runs it from a 20 Hz scheduler task. At 64
-commands per call a 16000-item mission takes about 12 s to index after
-boot or after a whole-mission replacement. The index uses about 120 bytes
-of RAM and nothing in storage.
+that thread, so `AP_Vehicle` runs it from a 20 Hz scheduler task. How long
+a 16000-item mission takes to index after boot or after a whole-mission
+replacement depends on that budget and has not been measured on hardware
+with the time-boxed build. The index uses a few hundred bytes of RAM and
+nothing in storage.
 
-Known limitation: an RTL or return-path request made before the index is
-complete does not use the mission's landing sequence or return path. It
-behaves as a plain RTL. This only matters for large missions in the first
-seconds after boot or after a whole-mission replacement, since a small
-mission is indexed within a few scheduler calls. Waiting for the index
-would delay the failsafe instead, and scanning a bounded number of
-commands directly would read the card from the main thread on large SD
-missions.
+An RTL or return-path request made before the index is complete is
+retried. Plane RTL does not record the landing sequence check as done
+while the index is pending, so it switches to the landing sequence or
+return path on the loop after the index completes. The MAVLink commands
+DO_LAND_START and DO_RETURN_PATH_START answer temporarily rejected while
+pending, and Copter's AUTO RTL entry, which is attempted once, reports
+that the mission is being indexed instead of that no landing sequence was
+found.
 
 Reading the card on the calling thread was tried on hardware and stalled
 the main loop on the filesystem lock held by the IO thread, enough for
