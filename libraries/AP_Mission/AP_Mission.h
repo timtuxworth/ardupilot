@@ -850,10 +850,31 @@ public:
     }
 
     // returns true if the mission contains the requested items
-    bool contains_item(MAV_CMD command) const;
+    // Answers from the mission index. PENDING means the index is still
+    // being built for a new or edited mission.
+    enum class ScanResult : uint8_t {
+        NOT_FOUND,
+        FOUND,
+        PENDING,
+    };
 
-    // returns true if the mission has a terrain relative mission item
-    bool contains_terrain_alt_items(void);
+    // does the mission contain this command?
+    ScanResult find_item(MAV_CMD command) const;
+
+    // does it contain a takeoff command with zero altitude?
+    ScanResult find_zero_alt_takeoff() const;
+
+    // distance of the shortest waypoint to land leg (NAV_LAND, NAV_VTOL_LAND
+    // and NAV_PAYLOAD_PLACE preceded by a NAV_WAYPOINT). NOT_FOUND if none
+    ScanResult shortest_land_leg_m(float &leg_m) const;
+
+    // index a few more commands; called from the vehicle scheduler
+    void index_update();
+
+
+    // true if the mission has a terrain relative mission item, or might
+    // have while the index is still being built
+    bool contains_terrain_alt_items(void) const;
     
     // returns true if the mission cmd has a location
     static bool cmd_has_location(const uint16_t command);
@@ -1099,10 +1120,29 @@ private:
     bool _failed_sdcard_storage;
 #endif
 
-    // memoisation of contains-relative:
-    bool _contains_terrain_alt_items;  // true if the mission has terrain-relative items
-    uint32_t _last_contains_relative_calculated_ms;  // will be equal to _last_change_time_ms if _contains_terrain_alt_items is up-to-date
-    bool calculate_contains_terrain_alt_items(void) const;
+
+    // Contents of the mission, built a few commands per index_update()
+    // and kept current by every write. Item 0 (home) is not indexed.
+    struct Index {
+        struct List {
+            uint16_t item[AP_MISSION_INDEX_LIST_MAX];  // ascending
+            uint8_t count;
+            bool overflow;   // later items were not recorded
+        };
+        uint16_t built_to;   // items 1 to built_to-1 are indexed
+        uint16_t id_count[7];
+        uint16_t zero_alt_takeoff;
+        uint16_t terrain_alt;
+        List land_start;
+        List return_path;
+        List land;
+    } _index;
+    bool index_complete() const { return _index.built_to >= uint16_t(_cmd_total); }
+    void index_reset();
+    void index_add(uint16_t index, const Mission_Command &cmd);
+    bool index_remove(uint16_t index, const Mission_Command &cmd);
+    static bool list_add(Index::List &list, uint16_t index);
+    static bool list_remove(Index::List &list, uint16_t index);
 
     // multi-thread support. This is static so it can be used from
     // const functions

@@ -61,8 +61,13 @@ when it returns.
 
 ### Paged microSD file
 
-`FileBackend` keeps four 1 KiB pages in RAM, whatever the file size, so
-a 480 KiB mission needs about 5 KiB. It is write-back. Only the IO thread
+`FileBackend` keeps four 4 KiB pages in RAM (`AP_MISSION_PAGE_SIZE`,
+`AP_MISSION_CACHE_PAGES`), whatever the file size, so a 480 KiB mission
+needs about 16 KiB. Page size sets the cost of a whole-mission scan, which
+vehicle code does in pre-arm checks. Each miss waits for the IO thread and
+costs about 1.5 ms on hardware, so a 16000-item scan is about 235 misses
+with 1 KiB pages and about 60 with 4 KiB pages.
+It is write-back. Only the IO thread
 touches the file:
 
 - A caller that misses asks for the page and waits for the IO thread, for
@@ -72,6 +77,23 @@ touches the file:
   written from a copy, so callers can keep editing.
 - The IO thread writes dirty pages, syncs once none are left and reads
   ahead on a forward scan. `flush()` forces all of that and waits.
+
+### Whole-mission scans
+
+Callers do not loop over commands. `AP_Mission` keeps a small index of
+what the mission contains (counts of the commands the arming checks ask
+about, the positions of DO_LAND_START, DO_RETURN_PATH_START and landing
+commands, zero-altitude takeoffs, terrain-relative items) and answers
+`find_item()`, `find_zero_alt_takeoff()` and `shortest_land_leg_m()` from
+it with FOUND, NOT_FOUND or PENDING.
+
+The index is built `AP_MISSION_INDEX_STEP_ITEMS` commands at a time by the
+`update_mission_index` scheduler task, so no single call reads much of the
+card. Every single-item write adjusts it (reading the item it replaces
+first); init, clear, a committed upload and a truncate below the built
+position restart the build. While it is built, pre-arm reports
+"Mission is being indexed", and the landing sequence searches find nothing
+rather than wait.
 
 Reading the card on the calling thread was tried on hardware and stalled
 the main loop on the filesystem lock held by the IO thread, enough for

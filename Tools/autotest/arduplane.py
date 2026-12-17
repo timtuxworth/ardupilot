@@ -7849,6 +7849,38 @@ return update()
         if self.get_distance(loc, self.get_location()) > 35:
             raise NotAchievedException("Did not land close to home")
 
+    def MissionIndexFollowsEdits(self):
+        '''pre-arm mission checks follow single item edits'''
+        self.install_test_script_context("mission_index_edit.lua")
+        self.set_parameters({
+            "SCR_ENABLE": 1,
+            "RTL_AUTOLAND": 0,
+        })
+        self.reboot_sitl()
+        self.wait_ready_to_arm()
+        self.upload_simple_relhome_mission([
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 100, 0, 50),
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 100, 100, 50),
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 0, 100, 50),
+        ])
+        self.wait_ready_to_arm()
+
+        self.start_subtest("DO_LAND_START added by editing an item")
+        self.set_parameter("SCR_USER2", 2)
+        self.set_parameter("SCR_USER1", mavutil.mavlink.MAV_CMD_DO_LAND_START)
+        self.assert_prearm_failure("DO_LAND_START set and RTL_AUTOLAND disable", other_prearm_failures_fatal=False)
+
+        self.start_subtest("DO_LAND_START removed by editing the item back")
+        self.set_parameter("SCR_USER1", mavutil.mavlink.MAV_CMD_NAV_WAYPOINT)
+        self.wait_ready_to_arm()
+
+        self.start_subtest("takeoff with zero altitude")
+        self.set_parameter("SCR_USER2", 1)
+        self.set_parameter("SCR_USER1", mavutil.mavlink.MAV_CMD_NAV_TAKEOFF)
+        self.assert_prearm_failure("Mission: Zero takeoff altitude", other_prearm_failures_fatal=False)
+        self.set_parameter("SCR_USER1", mavutil.mavlink.MAV_CMD_NAV_WAYPOINT)
+        self.wait_ready_to_arm()
+
     def MissionInternalCapacity(self):
         """Keep every record in Plane's 16 KiB SITL storage layout"""
         self.install_example_script_context("mission_spiral.lua")
@@ -17072,6 +17104,7 @@ return update, 200
             self.AerobaticsScripting,
             self.MANUAL_CONTROL,
             self.MissionInternalCapacity,
+            self.MissionIndexFollowsEdits,
             self.SDCardWPTest,
             self.SDCardWPTestLarge,
             self.SagetechMXS,
