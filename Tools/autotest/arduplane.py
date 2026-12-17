@@ -8843,19 +8843,13 @@ return update()
     def MAV_CMD_NAV_ALTITUDE_WAIT(self):
         '''test MAV_CMD_NAV_ALTITUDE_WAIT mission item, wiggling only'''
 
-        self.check_altitude_wait_wiggle(10)
-
-    def AltitudeWaitPrecision(self):
-        """A subsecond interval must not disable the altitude-wait servo wiggle"""
-        self.check_altitude_wait_wiggle(0.75)
-
-    def check_altitude_wait_wiggle(self, interval):
+        # Load a single waypoint
         self.upload_simple_relhome_mission([
             self.create_MISSION_ITEM_INT(
                 mavutil.mavlink.MAV_CMD_NAV_ALTITUDE_WAIT,
                 p1=1000, # 1000m alt threshold, this should not trigger
                 p2=10, # 10m/s descent rate, this should not trigger
-                p3=interval
+                p3=10 # servo wiggle every 10 seconds
             )
         ])
 
@@ -17257,7 +17251,6 @@ return update, 200
             self.RudderArmedTakeoffRequiresNeutralThrottle,
             self.MAV_CMD_DO_AUTOTUNE_ENABLE,
             self.MAV_CMD_NAV_ALTITUDE_WAIT,
-            self.AltitudeWaitPrecision,
             self.WaypointPassBy,
             self.MAV_CMD_NAV_CONTINUE_AND_CHANGE_ALT,
             self.InteractTest,

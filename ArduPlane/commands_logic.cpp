@@ -203,7 +203,7 @@ bool Plane::start_command(const AP_Mission::Mission_Command& cmd)
     case MAV_CMD_DO_ENGINE_CONTROL:
         plane.g2.ice_control.engine_control(cmd.content.do_engine_control.start_control,
                                             cmd.content.do_engine_control.cold_start,
-                                            cmd.precise_scalar(cmd.content.do_engine_control.height_delay_cm * 0.01f),
+                                            cmd.content.do_engine_control.height_delay_cm*0.01f,
                                             cmd.content.do_engine_control.allow_disarmed_start);
         break;
 #endif
@@ -920,11 +920,10 @@ bool ModeAuto::verify_altitude_wait(const AP_Mission::Mission_Command &cmd)
       we don't start a wiggle if we expect to release soon as we don't
       want the servos to be off trim at the time of release
     */
-    const float interval_s = cmd.precise_scalar(cmd.content.altitude_wait.wiggle_time);
-    if (interval_s > 0 &&
-        (plane.auto_state.sink_rate > 0 || time_to_alt > interval_s * 5)) {
+    if (cmd.content.altitude_wait.wiggle_time != 0 &&
+        (plane.auto_state.sink_rate > 0 || time_to_alt > cmd.content.altitude_wait.wiggle_time*5)) {
         if (wiggle.stage == 0 &&
-            AP_HAL::millis() - wiggle.last_ms > uint32_t(ceilf(interval_s * 1000))) {
+            AP_HAL::millis() - wiggle.last_ms > cmd.content.altitude_wait.wiggle_time*1000) {
             wiggle.stage = 1;
             wiggle.last_ms = AP_HAL::millis();
             // idle_wiggle_stage is updated in wiggle_servos()

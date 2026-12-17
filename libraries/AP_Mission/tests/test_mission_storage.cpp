@@ -123,22 +123,47 @@ TEST(MissionStorage, GuidedLimits)
         item.param1 = timeout;
         ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
         EXPECT_FALSE(cmd.has_extension);
-        EXPECT_EQ(cmd.guided_timeout_ms(), uint32_t(timeout) * 1000U);
+        EXPECT_FLOAT_EQ(cmd.precise_p1(), timeout);
     }
     item.param1 = 0.75f;
     ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
     ASSERT_TRUE(cmd.has_extension);
     EXPECT_EQ(cmd.p1, 1);
-    EXPECT_EQ(cmd.guided_timeout_ms(), 750U);
+    EXPECT_FLOAT_EQ(cmd.precise_p1(), 0.75f);
     EXPECT_FALSE(cmd.extension.valid(cmd.id, 4));
     EXPECT_TRUE(cmd.extension.valid(cmd.id, 5));
     item.param1 = 0.0005f;
     ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
-    EXPECT_EQ(cmd.guided_timeout_ms(), 1U);
+    EXPECT_EQ(cmd.p1, 1);
+    EXPECT_FLOAT_EQ(cmd.precise_p1(), 0.0005f);
     item.param1 = -1;
     EXPECT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_INVALID_PARAM1);
     item.param1 = 65536;
     EXPECT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_INVALID_PARAM1);
+}
+
+TEST(MissionStorage, AltitudeWaitInterval)
+{
+    mavlink_mission_item_int_t item {};
+    item.command = MAV_CMD_NAV_ALTITUDE_WAIT;
+    AP_Mission::Mission_Command cmd {};
+    item.param3 = 10;
+    ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
+    EXPECT_FALSE(cmd.has_extension);
+    EXPECT_EQ(cmd.content.altitude_wait.wiggle_time, 10);
+    // a sub-second interval must stay positive in the base record
+    item.param3 = 0.75f;
+    ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
+    ASSERT_TRUE(cmd.has_extension);
+    EXPECT_EQ(cmd.content.altitude_wait.wiggle_time, 1);
+    EXPECT_FLOAT_EQ(cmd.precise_scalar(cmd.content.altitude_wait.wiggle_time), 0.75f);
+    item.param3 = 2.25f;
+    ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
+    EXPECT_EQ(cmd.content.altitude_wait.wiggle_time, 3);
+    item.param3 = 0;
+    ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
+    EXPECT_FALSE(cmd.has_extension);
+    EXPECT_EQ(cmd.content.altitude_wait.wiggle_time, 0);
 }
 
 TEST(MissionStorage, LegacyCentimetres)

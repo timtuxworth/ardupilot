@@ -272,15 +272,33 @@ version 5 overlay, even the older items in a mixed mission.
 | --- | --- | --- | --- |
 | DO_GUIDED_LIMITS | p1 timeout | 0–65535 s | Whole seconds rounded up, zero remains unlimited |
 | DO_SET_RESUME_REPEAT_DIST | p1 distance | 0–65535 m | Whole metres |
-| NAV_ALTITUDE_WAIT | p3 wiggle interval | 0–255 s | Whole seconds |
+| NAV_ALTITUDE_WAIT | p3 wiggle interval | 0–255 s | Whole seconds rounded up, zero remains disabled |
 | NAV_PAYLOAD_PLACE | p1 descent limit | 0–655.35 m | Whole centimetres, minimum one for positive values |
 | DO_ENGINE_CONTROL | p3 height delay | 0–655.35 m | Whole centimetres, minimum one for positive values |
 | DO_SET_ROI_WPNEXT_OFFSET | p7 yaw offset | −327.68–327.67 degrees | Signed whole centidegrees |
 
-A downgrade can lengthen a guided timeout or turn a subsecond wiggle
-interval into zero. Check those approximations before changing firmware.
-Guided limits and wiggle timers use milliseconds on the new firmware.
+A downgrade can lengthen a guided timeout or a wiggle interval by less
+than one second. Sub-centimetre engine delays and descent limits become
+one centimetre.
 The pitch and roll offsets in p5 and p6 are integers on MISSION_ITEM_INT.
+
+### Execution changes not included
+
+These values are stored and returned exactly, but vehicles still act on
+the base record, rounded as in the table above. The change that made
+vehicles use the precise values (commit `d00fac5ec5` on
+`mission-command-precision`) is left out of this branch, because it alters
+timer and threshold behaviour on four vehicles and needs its own review:
+
+- DO_GUIDED_LIMITS timeout in milliseconds (Copter, Rover, Sub).
+- NAV_PAYLOAD_PLACE descent limit in metres (Copter, QuadPlane).
+- DO_ENGINE_CONTROL height delay (Plane).
+- NAV_ALTITUDE_WAIT wiggle interval in milliseconds (Plane).
+- DO_SET_RESUME_REPEAT_DIST as a float (AP_Mission).
+- DO_SET_ROI_WPNEXT_OFFSET yaw offset (AP_Mission).
+
+The autotests for the guided timeout and the sub-second wiggle went with
+it (`GuidedTimeoutPrecision`, `AltitudeWaitPrecision`).
 
 Run `Tools/autotest/mission_command_audit.py build/sitl/bin/arduplane plane.csv`
 from the repository root with MAVLink 2 enabled, the pinned dialect XML

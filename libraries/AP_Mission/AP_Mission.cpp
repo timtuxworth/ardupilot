@@ -1822,9 +1822,12 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
         if (packet.param3 < 0 || packet.param3 > UINT8_MAX) {
             return MAV_MISSION_INVALID_PARAM3;
         }
-        preserve_scalar(packet.param3, floorf(packet.param3));
-#endif
+        // Keep a positive interval on downgrade. Zero would disable the wiggle.
+        preserve_scalar(packet.param3, ceilf(packet.param3));
+        cmd.content.altitude_wait.wiggle_time = ceilf(packet.param3);
+#else
         cmd.content.altitude_wait.wiggle_time = packet.param3;
+#endif
         break;
 
     case MAV_CMD_NAV_VTOL_TAKEOFF:
