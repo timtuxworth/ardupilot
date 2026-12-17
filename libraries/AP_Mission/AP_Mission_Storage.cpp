@@ -121,6 +121,9 @@ bool AP_Mission_Storage::attach_file(const char *path, uint16_t kb, uint16_t cou
     page_io = io;
     paged = file;
     be = file;
+#if AP_MISSION_EXTENSIONS_ENABLED
+    table.use(*be);
+#endif // AP_MISSION_EXTENSIONS_ENABLED
     hal.scheduler->register_io_process(FUNCTOR_BIND_MEMBER(&AP_Mission_Storage::io_service, void));
     return true;
 #else

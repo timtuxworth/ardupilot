@@ -47,7 +47,7 @@ file, so an item that used them reads back with its base values. Writing
 the mission again restores them. Returning to the previous setting finds
 the original mission and its extensions intact. A size of 64 KiB or less
 is one byte short of 64 KiB, as before, so earlier firmware finds the
-footer where it expects it.
+table where it expects it.
 
 ## Layers
 
@@ -64,16 +64,13 @@ AP_Mission_Backend      a byte area: size, read, write, flush
 ```
 
 `AP_Mission_Storage` addresses records at `4 + 15 * i` and locates the
-footer from the end of the area, whichever backend it sits on. Its
+extension table from the end of the area, whichever backend it sits on. Its
 durability barrier is `flush()`: every earlier write is on the medium
 when it returns.
 
-`AP_Mission_Tail` is a container for per-record supplements, each with a
-CRC of its own record. A failed read leaves its entries alone; only a
-stack that cannot be followed is cleared. It has unit tests but nothing
-uses it yet. It is
-intended to replace the whole-mission CRC32 footer described under
-"Storage and integrity".
+`AP_Mission_Table` holds the extension entries. It reads only the 8-byte
+trailer at start up, however large the mission is. "Storage and integrity"
+describes its layout.
 
 ### Paged microSD file
 
@@ -166,12 +163,12 @@ through the IO thread as well.
 ## Command extensions (SITL prototype)
 
 Missions with a legacy equivalent retain the original header and records.
-The reader accepts overlay versions 1 through 5. Version 1 stored turns
-only. Writers select the highest version required by any extended item.
-Loiters require version 2, waypoints version 3 and the additional command
-groups below versions 4 and 5. An exact base record never raises the version.
-An older prototype that does not recognise the overlay version falls back
-to legacy values for the entire mission, including older command types.
+An item that needs more precision than its record holds gets an entry in
+the extension table, described under "Storage and integrity". The command
+ID in the record selects the layout of the entry and the values it may
+hold. An entry that does not match its command is ignored, and is left in
+place. An older prototype that does not read the table falls back to the
+legacy values of every item.
 A mission with CONDITION_GATE uses a separate header policy described below.
 
 ### Optional location parameters
@@ -186,7 +183,7 @@ WAYPOINT, LOITER_UNLIM, LAND, TAKEOFF and VTOL_TAKEOFF use the parameter 4
 flag. VTOL_LAND also uses parameter 3. ARC_WAYPOINT uses all three flags.
 LAND uses its second type-specific bit for explicit yaw zero, retaining
 the old direction encoding on unmarked records. LOITER_TURNS keeps both
-scaling flags. These defaults need no overlay and do not change which
+scaling flags. These defaults need no extension and do not change which
 parameters the vehicle executes.
 
 ### NAV_WAYPOINT
@@ -196,8 +193,8 @@ low and high bytes of p1. Each is capped at 255 metres. Other vehicles
 keep whole seconds of hold time. A waypoint with only these exact values
 uses 15 bytes. Yaw zero takes no extra space. Default yaw (NaN) uses
 type-specific bit 0 in the location flags. Older readers report both as
-zero. A surviving default-yaw bit remains meaningful even after another
-item changes and invalidates the overlay.
+zero. A surviving default-yaw bit remains meaningful even when an entry is
+ignored.
 
 If any other parameter would change, preserve four float32 values in two
 blocks. Plane uses the full acceptance and positive pass-by distances.
@@ -211,7 +208,7 @@ acceptance values from 0 to 65,535, finite signed pass distances up to
 
 Run `mission_storage_stress.py NEW_PLANE --waypoints-only --legacy OLD_PLANE`
 from Tools/autotest with MAVLink 2 enabled. Add `--previous V2_PLANE` to
-exercise mixed overlays. Repeat with `--flash-only` to use emulated flash.
+exercise an earlier prototype. Repeat with `--flash-only` to use emulated flash.
 The tests fill all 655 slots including home, reject overflow and verify
 reversion from extended to legacy storage. The file-backed internal test
 also compares the header and every non-home record against old firmware.
@@ -227,27 +224,26 @@ magnitude. Existing vehicle limits and default radius behaviour still apply.
 ### LOITER_TIME
 
 The base holds whole seconds and direction. Legacy firmware reports a
-radius of +1 or -1. Version 2 retains fractional seconds and the signed
+radius of +1 or -1. The extension retains fractional seconds and the signed
 radius as MAVLink floats whenever the legacy round trip would change them.
 This includes an explicit zero radius. Accepted durations range from 0 to
 65,535 seconds. Vehicle timers round to milliseconds. Plane uses the radius
 for its orbit and keeps the configured default for magnitudes up to one
 metre. Copter and Rover retain their hold behaviour.
 
-### Additional precision in version 4
+### Additional precision
 
 | Command | Fields preserved when legacy encoding loses precision | Extra bytes per affected item |
 | --- | --- | ---: |
-| NAV_SPLINE_WAYPOINT | Hold seconds | 10 |
-| NAV_LOITER_UNLIM, NAV_LOITER_TO_ALT | Radius magnitude, with direction in the base record | 10 |
-| NAV_ARC_WAYPOINT | Angle magnitude, with direction in the base record | 10 |
-| NAV_TAKEOFF, NAV_LAND | Minimum pitch or abort altitude | 10 |
-| NAV_SCRIPT_TIME | Command number, timeout and two floating-point arguments | 20 |
-| NAV_ATTITUDE_TIME | Duration, roll, pitch and yaw | 20 |
-| DO_GIMBAL_MANAGER_PITCHYAW | Pitch, yaw and both rates, including unset values | 20 |
+| NAV_SPLINE_WAYPOINT | Hold seconds | 12 |
+| NAV_LOITER_UNLIM, NAV_LOITER_TO_ALT | Radius magnitude, with direction in the base record | 12 |
+| NAV_ARC_WAYPOINT | Angle magnitude, with direction in the base record | 12 |
+| NAV_TAKEOFF, NAV_LAND | Minimum pitch or abort altitude | 12 |
+| NAV_SCRIPT_TIME | Command number, timeout and two floating-point arguments | 24 |
+| NAV_ATTITUDE_TIME | Duration, roll, pitch and yaw | 24 |
+| DO_GIMBAL_MANAGER_PITCHYAW | Pitch, yaw and both rates, including unset values | 24 |
 
-The shared footer costs 18 bytes only when at least one extension is
-present. Single magnitudes occupy the first float and reserve the second
+The trailer costs 8 bytes only when at least one extension is present. Single magnitudes occupy the first float and reserve the second
 as zero. Copter times spline holds and attitude commands in milliseconds.
 Plane uses centidegrees for takeoff pitch and centimetres for abort altitude.
 Storage precision does not add support for a command to another vehicle.
@@ -260,13 +256,11 @@ angle or rate pair. Retract and neutral can omit both. The fallback uses
 an invalid pitch when truncating an angle would incorrectly select angle
 mode. Integer-only flags and device IDs remain in the base record.
 
-### Scalar precision in version 5
+### Scalar precision
 
-Each affected item adds one 10-byte block only when its base value would
+Each affected item adds one 12-byte entry only when its base value would
 change. The first float holds the original scalar in MAVLink units and
-the other float is zero. The command ID identifies the field. All items
-share the same 18-byte footer. A version 4 reader ignores the entire
-version 5 overlay, even the older items in a mixed mission.
+the other float is zero. The command ID identifies the field.
 
 | Command | Wire field | Accepted range | Base record on downgrade |
 | --- | --- | --- | --- |
@@ -338,40 +332,52 @@ cannot recover the discarded mission.
 
 ### Storage and integrity
 
-When needed, the last 18 bytes hold a packed footer with four magic bytes
-(`LTR1`), a 16-bit format version, 16-bit mission and entry counts, and
-two CRC32 values. The entry count counts blocks. Each 10-byte entry
-holds a 15-bit item index, a high continuation bit and eight payload bytes.
-Indices increase towards lower addresses, starting next to the footer.
-Each two-block command stores parameters 1 and 3 first, followed by parameters 2 and
-4 in a continuation with the same index. The command ID determines the
-required block count. Missing, duplicate or misplaced blocks invalidate
-the overlay. A loiter costs 10 extra bytes and a precise waypoint costs
-20, plus a shared 18-byte footer. Plane SITL fits 654 records with one
-extended loiter or 653 with one extended waypoint, including home.
+Extension entries are kept at the end of the mission area, sorted by item,
+so a mission with none has no overhead. The last 8 bytes are a trailer:
+magic `MTB1`, a 16-bit entry count, a format byte and a CRC-8 of the
+previous seven bytes. Entries run downwards from the trailer. Each is 12
+bytes: a 15-bit item index with a high continuation bit, eight payload
+bytes and a CRC-16 of the item's 15-byte base record, the index field and
+the payload. Entries are in increasing index order, starting next to the
+trailer, and lookup is a binary search. Each two-block command stores
+parameters 1 and 3 first, followed by parameters 2 and 4 in a continuation
+with the same index. The command ID determines the required block count.
 
-The first CRC covers active legacy records in mission order excluding home,
-then the count including home. The second covers entries in index order
-and the footer up to its last CRC. Both use ArduPilot crc_crc32 with seed
-zero. Startup ignores malformed or corrupt extensions. An observed change
-to the legacy mission invalidates all extensions, including those for
-unchanged commands. A verified stale footer outside the active records
-is retired so undoing the edit later cannot reactivate it.
+An entry is used only while the base record it was written for is
+unchanged. If older firmware edits an item, that item reads its legacy
+values and every other item keeps its precision. A loiter costs 12 extra
+bytes and a precise waypoint costs 24, plus 8 for the trailer. Plane SITL
+fits 654 records with one extended loiter or 653 with one extended
+waypoint, including home.
+
+Start up reads only the trailer and ignores one that is malformed or that
+claims room the records use. A missing, duplicate or damaged block, or
+values the command cannot hold, are ignored and left in place. Changing
+the table moves one entry at a time and writes the count last, so entries
+that are not being changed are never lost, and a cut leaves at worst a
+duplicate which lookup tolerates. A write cut inside an entry fails its
+CRC, so that item reads its base values.
+
+The table replaces an earlier prototype layout (an 18-byte `LTR1` footer
+with a whole-mission CRC-32) that never shipped. A mission saved in that
+layout loads with its base values. Released firmware is unaffected because
+it never reads the end of the area.
 
 An identical rewrite by legacy firmware is indistinguishable from no edit.
 For example, uploading 1 turn at -370 m on old firmware can leave a prior
-1.5 turns at -375.5 m active on upgrade. CRCs detect changed bytes, not
-user intent. Keep the same storage backend and size across versions. An
-extension is located relative to the end of that area. Changing its size
-can orphan the extension. Direct item writes still lack crash recovery.
+1.5 turns at -375.5 m active on upgrade. The same applies to editing an
+item and later editing it back to its earlier bytes. CRCs detect changed
+bytes, not user intent. Keep the same storage backend and size across
+versions. The table is located relative to the end of that area. Changing
+its size can orphan it. Direct item writes still lack crash recovery.
 
 Run `Tools/autotest/mission_storage_compat.py OLD_PLANE NEW_PLANE` with
 MAVLink 2 enabled. The test launches each executable on SITL instance 71
 in the same temporary directory for each backend. It tests internal and
 64 KiB SD storage, including the identical-rewrite limitation. The SD case
-also flips a bit in an extension and verifies legacy recovery.
+also flips a bit in one entry and verifies that only that item reverts.
 
-Supply `--previous TURNS_ONLY_PLANE` to also exercise a version 1 overlay.
+Supply `--previous TURNS_ONLY_PLANE` to also exercise a turns-only prototype.
 Run `Tools/autotest/mission_storage_stress.py NEW_PLANE --steps 150 --legacy OLD_PLANE`
 with MAVLink 2 enabled. Add a separate run with `--flash-only` for the SITL
 flash emulator. The default instance is 72. The tests use temporary files,

@@ -1,7 +1,7 @@
 #include <AP_gtest.h>
 
 #include <AP_Mission/AP_Mission_FileBackend.h>
-#include <AP_Mission/AP_Mission_Tail.h>
+#include <AP_Mission/AP_Mission_Table.h>
 
 #include <atomic>
 #include <chrono>
@@ -321,26 +321,27 @@ TEST(MissionFileBackend, ReadAheadDoesNotEvictDirtyPage)
     EXPECT_EQ(4, v);
 }
 
-// the container sits on the paged file and survives a reload
-TEST(MissionFileBackend, TailOnFile)
+// the extension table sits on the paged file and survives a reload
+TEST(MissionFileBackend, TableOnFile)
 {
     MemIO io(8 * PAGE);
+    uint8_t record[15] {1, 2, 3};
+    const uint8_t data[8] {9, 8, 7};
     {
         auto b = make(io, 2);
-        AP_Mission_Tail tail(*b);
-        tail.load(0);
-        const uint8_t d[] {1, 2};
-        ASSERT_TRUE(tail.set_supplement(3, 0x1234, d, sizeof(d), 100));
+        AP_Mission_Table table(*b);
+        table.load(0);
+        ASSERT_TRUE(table.set(3, record, data, 1, 100));
         ASSERT_TRUE(b->flush());
     }
     auto b = make(io, 2);
-    AP_Mission_Tail tail(*b);
-    tail.load(0);
-    uint8_t data[AP_Mission_Tail::MAX_SUPPLEMENT_DATA];
-    uint8_t len = 0;
-    ASSERT_TRUE(tail.find_supplement(3, 0x1234, data, len));
-    EXPECT_EQ(2, len);
-    EXPECT_EQ(2, data[1]);
+    AP_Mission_Table table(*b);
+    table.load(100);
+    uint8_t found[16];
+    uint8_t blocks = 0;
+    ASSERT_EQ(AP_Mission_Table::Result::FOUND, table.find(3, record, found, blocks));
+    EXPECT_EQ(1, blocks);
+    EXPECT_EQ(8, found[1]);
 }
 
 // random reads and writes through a small cache agree with a flat copy

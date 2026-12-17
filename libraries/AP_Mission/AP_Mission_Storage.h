@@ -2,6 +2,7 @@
 
 #include "AP_Mission_Backend.h"
 #include "AP_Mission_InternalBackend.h"
+#include "AP_Mission_Table.h"
 #if AP_MISSION_PAGED_STORAGE
 #include "AP_Mission_FileBackend.h"
 #endif // AP_MISSION_PAGED_STORAGE
@@ -24,24 +25,6 @@ public:
                 return 2;
             default:
                 return 1;
-            }
-        }
-        static uint16_t version_for(uint16_t command) {
-            switch (command) {
-            case MAV_CMD_NAV_LOITER_TURNS:
-            case MAV_CMD_NAV_LOITER_TIME:
-                return 2;
-            case MAV_CMD_NAV_WAYPOINT:
-                return 3;
-            case MAV_CMD_DO_GUIDED_LIMITS:
-            case MAV_CMD_DO_SET_RESUME_REPEAT_DIST:
-            case MAV_CMD_NAV_ALTITUDE_WAIT:
-            case MAV_CMD_DO_ENGINE_CONTROL:
-            case MAV_CMD_NAV_PAYLOAD_PLACE:
-            case MAV_CMD_DO_SET_ROI_WPNEXT_OFFSET:
-                return 5;
-            default:
-                return 4;
             }
         }
         bool valid(uint16_t command, uint16_t version) const;
@@ -99,35 +82,14 @@ public:
     }
 #endif
     void load_extensions(uint16_t count);
-    bool read_extension(uint16_t index, Extension &extension, bool &found) const;
+    bool read_extension(uint16_t index, const Record &record, Extension &extension, bool &found) const;
     bool store(uint16_t index, const Record &record, uint16_t count, const Extension *extension);
     void truncate(uint16_t count);
 
 private:
-    static constexpr uint32_t EXTENSION_MAGIC = 0x3152544C; // LTR1
+    // Extension codec level: which commands may carry an extension.
     static constexpr uint16_t EXTENSION_VERSION = 5;
-    struct PACKED Footer {
-        uint32_t magic;
-        uint16_t version;
-        uint16_t items;
-        uint16_t entries;
-        uint32_t mission_crc;
-        uint32_t crc;
-    };
-    struct PACKED Entry {
-        uint16_t index;
-        uint8_t payload[8];
-        // MIS_TOTAL is signed 16-bit. Bit 15 marks a continuation.
-        uint16_t item() const { return index & 0x7FFF; }
-        bool continuation() const { return index & 0x8000; }
-        uint16_t key() const { return (item() << 1) | unsigned(continuation()); }
-        void pack(uint16_t i, const Extension &value, uint8_t block) {
-            index = i | (uint16_t(block) << 15);
-            memcpy(payload, reinterpret_cast<const uint8_t *>(&value) + block * sizeof(payload), sizeof(payload));
-        }
-    };
-    static_assert(sizeof(Extension) == 16, "extension must fit two slots");
-    static_assert(sizeof(Footer) == 18 && sizeof(Entry) == 10, "extension layout changed");
+    static_assert(sizeof(Extension) == 2 * AP_Mission_Table::BLOCK_BYTES, "extension must fit two blocks");
 #if AP_MISSION_ATOMIC_UPLOAD
     struct PACKED Journal {
         uint16_t count;
@@ -140,9 +102,9 @@ private:
         uint32_t front() const { return count > 1 ? (count - 1U) * sizeof(Record) : 0; }
         uint32_t back() const {
             if (extensions != 0) {
-                return sizeof(Footer) + extensions * sizeof(Entry);
+                return AP_Mission_Table::TRAILER_SIZE + extensions * AP_Mission_Table::ENTRY_SIZE;
             }
-            return 4U + count * sizeof(Record) + sizeof(Footer) <= size ? sizeof(Footer) : 0;
+            return 4U + count * sizeof(Record) + AP_Mission_Table::TRAILER_SIZE <= size ? AP_Mission_Table::TRAILER_SIZE : 0;
         }
         uint32_t length() const { return front() + back(); }
         uint32_t checksum(const uint8_t *data) const;
@@ -152,22 +114,8 @@ private:
     bool journal_io(uint8_t tag, Journal &header, uint8_t *data, bool save);
     bool publish(const Journal &header, const uint8_t *data, AP_Int16 &total);
 #endif
-    uint16_t entries;
-    uint16_t write_version;
-    bool read_value(uint16_t slot, uint16_t index, Extension &value, uint8_t &blocks) const;
-    uint32_t records_crc;
-    uint32_t entries_crc;
     uint32_t size_bytes() const;
-    bool tail_read(uint32_t distance, void *data, uint32_t len) const;
     bool tail_write(uint32_t distance, const void *data, uint32_t len);
-    bool read_entry(uint16_t slot, Entry &entry) const;
-    bool write_entry(uint16_t slot, const Entry &entry);
-    bool find_entry(uint16_t index, uint16_t &slot, bool &found) const;
-    bool scan_records(uint16_t count);
-    bool scan_entries(uint16_t count);
-    bool validate_entries(uint16_t version) const;
-    bool save_footer(uint16_t count);
-    void discard_extensions();
 #endif
 
 private:
@@ -175,6 +123,9 @@ private:
     AP_Mission_InternalBackend internal{storage};
     // where records and extensions live: internal, or the paged file
     AP_Mission_Backend *be = &internal;
+#if AP_MISSION_EXTENSIONS_ENABLED
+    AP_Mission_Table table{internal};
+#endif // AP_MISSION_EXTENSIONS_ENABLED
 #if AP_MISSION_PAGED_STORAGE
     AP_Mission_FileBackend *paged;
     class AP_Mission_FilePageIO *page_io;
