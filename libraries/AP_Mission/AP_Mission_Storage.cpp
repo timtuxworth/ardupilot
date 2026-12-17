@@ -92,13 +92,13 @@ bool AP_Mission_Storage::attach_file(const char *path, uint16_t kb, uint16_t cou
 #if AP_MISSION_ATOMIC_UPLOAD
     on_sd = true;
 #endif
-    if (kb <= 64) {
+    if (kb <= AP_MISSION_PAGED_MIN_KB) {
         return storage.attach_file(path, kb);
     }
 #if AP_MISSION_PAGED_STORAGE
     // MIS_TOTAL is still signed 16-bit. Reject larger settings instead
     // of silently truncating the advertised record count.
-    if (kb > 480) {
+    if (kb > AP_MISSION_PAGED_MAX_KB) {
         return false;
     }
     auto *io = NEW_NOTHROW AP_Mission_FilePageIO;
