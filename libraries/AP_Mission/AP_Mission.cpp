@@ -117,6 +117,7 @@ void AP_Mission::init()
     available = available && _storage.recover(_cmd_total);
 #endif
     _commands_max = available && check_eeprom_version() ? _storage.capacity() : 0;
+    index_reset();
 #if AP_SDCARD_STORAGE_ENABLED
     _failed_sdcard_storage = size_kb > 0 && _commands_max == 0;
 #endif
@@ -375,6 +376,7 @@ bool AP_Mission::clear()
             return false;
         }
         _storage.load_extensions(0);
+        index_reset();
         _last_change_time_ms = AP_HAL::millis();
     }
 #endif
@@ -401,6 +403,9 @@ void AP_Mission::truncate(uint16_t index)
         _storage.truncate(index);
 #endif
         _cmd_total.set_and_save(index);
+        if (index < _index.built_to) {
+            index_reset();
+        }
         _last_change_time_ms = AP_HAL::millis();
     }
 }
@@ -1185,6 +1190,11 @@ bool AP_Mission::write_cmd_to_storage(uint16_t index, const Mission_Command& cmd
         return false;
     }
 
+    // an indexed command is being replaced: remember what it was
+    const bool indexed = index >= 1 && index < _index.built_to;
+    Mission_Command replaced;
+    const bool have_replaced = indexed && read_cmd_from_storage(index, replaced);
+
     const auto record = pack_record(cmd);
     const bool wide_location = cmd.id >= 256 && stored_in_location(cmd.id);
 #if AP_MISSION_EXTENSIONS_ENABLED
@@ -1199,6 +1209,15 @@ bool AP_Mission::write_cmd_to_storage(uint16_t index, const Mission_Command& cmd
 #endif
     if (!stored) {
         return false;
+    }
+
+    if (indexed) {
+        Mission_Command written;
+        if (have_replaced && index_remove(index, replaced) && read_cmd_from_storage(index, written)) {
+            index_add(index, written);
+        } else {
+            index_reset();
+        }
     }
 
     // remember when the mission last changed
@@ -3009,12 +3028,14 @@ uint16_t AP_Mission::get_landing_sequence_start(const Location &current_loc)
     uint16_t landing_start_index = 0;
     float min_distance = -1;
 
-    // Go through mission looking for nearest landing start command
-    const auto count = num_commands();
-    for (uint16_t i = 1; i < count; i++) {
-        if (get_command_id(i) != uint16_t(MAV_CMD_DO_LAND_START)) {
-            continue;
-        }
+    // The index is still being built for a new mission
+    if (!index_complete()) {
+        return 0;
+    }
+
+    // Go through the landing start commands looking for the nearest
+    for (uint8_t n = 0; n < _index.land_start.count; n++) {
+        const uint16_t i = _index.land_start.item[n];
         Mission_Command tmp;
         if (!read_cmd_from_storage(i, tmp)) {
             continue;
@@ -3085,23 +3106,27 @@ bool AP_Mission::jump_to_closest_mission_leg(const Location &current_loc)
     // This defines the maximum number of waypoints that will be searched, this limits the worst case runtime
     uint16_t search_remaining = 1000;
 
-    // Go through mission and check each DO_RETURN_PATH_START
-    for (uint16_t i = 1; i < num_commands(); i++) {
-        if (get_command_id(i) == uint16_t(MAV_CMD_DO_RETURN_PATH_START)) {
-            uint16_t tmp_index;
-            uint16_t tmp_leg_start_index;
-            Location tmp_rejoin_loc;
-            float tmp_distance;
-            if (distance_to_mission_leg(i, search_remaining, tmp_distance, tmp_index, tmp_leg_start_index, tmp_rejoin_loc, current_loc) && (min_distance < 0 || tmp_distance <= min_distance)){
-                min_distance = tmp_distance;
-                landing_start_index = tmp_index;
-                rejoin_leg_start_index = tmp_leg_start_index;
-                rejoin_loc = tmp_rejoin_loc;
-            }
-            if (search_remaining == 0) {
-                // Run out of time to search, stop and return the best so far
-                break;
-            }
+    // The index is still being built for a new mission
+    if (!index_complete()) {
+        return false;
+    }
+
+    // Go through each DO_RETURN_PATH_START
+    for (uint8_t n = 0; n < _index.return_path.count; n++) {
+        const uint16_t i = _index.return_path.item[n];
+        uint16_t tmp_index;
+        uint16_t tmp_leg_start_index;
+        Location tmp_rejoin_loc;
+        float tmp_distance;
+        if (distance_to_mission_leg(i, search_remaining, tmp_distance, tmp_index, tmp_leg_start_index, tmp_rejoin_loc, current_loc) && (min_distance < 0 || tmp_distance <= min_distance)){
+            min_distance = tmp_distance;
+            landing_start_index = tmp_index;
+            rejoin_leg_start_index = tmp_leg_start_index;
+            rejoin_loc = tmp_rejoin_loc;
+        }
+        if (search_remaining == 0) {
+            // Run out of time to search, stop and return the best so far
+            break;
         }
     }
 
@@ -3624,25 +3649,6 @@ uint16_t AP_Mission::get_command_id(uint16_t index) const
 /*
   see if the mission contains a particular item
  */
-bool AP_Mission::contains_item(MAV_CMD command) const
-{
-    const auto count = num_commands();
-    for (uint16_t i = 1; i < count; i++) {
-        if (get_command_id(i) != uint16_t(command)) {
-            continue;
-        }
-        // confirm with full read
-        Mission_Command tmp;
-        if (!read_cmd_from_storage(i, tmp)) {
-            continue;
-        }
-        if (tmp.id == command) {
-            return true;
-        }
-    }
-    return false;
-}
-
 /*
   return true if the mission item has a location
 */
@@ -3653,33 +3659,12 @@ bool AP_Mission::cmd_has_location(const uint16_t command)
 }
 
 /*
-  return true if the mission has a terrain relative item.  ~2200us for 530 items on H7
+  return true if the mission has a terrain relative item, or might have
+  while the index is being built
  */
-bool AP_Mission::contains_terrain_alt_items(void)
+bool AP_Mission::contains_terrain_alt_items(void) const
 {
-    if (_last_contains_relative_calculated_ms != _last_change_time_ms) {
-        _contains_terrain_alt_items = calculate_contains_terrain_alt_items();
-        _last_contains_relative_calculated_ms = _last_change_time_ms;
-    }
-    return _contains_terrain_alt_items;
-}
-
-bool AP_Mission::calculate_contains_terrain_alt_items(void) const
-{
-    const auto count = num_commands();
-    for (uint16_t i = 1; i < count; i++) {
-        if (!stored_in_location(get_command_id(i))) {
-            continue;
-        }
-        Mission_Command tmp;
-        if (!read_cmd_from_storage(i, tmp)) {
-            continue;
-        }
-        if (stored_in_location(tmp.id) && tmp.content.location.terrain_alt) {
-            return true;
-        }
-    }
-    return false;
+    return _index.terrain_alt > 0 || !index_complete();
 }
 
 // reset the mission history to prevent recalling previous mission histories after a mission restart.
