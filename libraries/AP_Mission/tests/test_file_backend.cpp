@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <random>
@@ -26,6 +27,11 @@ public:
     bool read(uint32_t offset, void *dst, uint32_t n) override {
         note_thread();
         reads.push_back(offset / PAGE);
+        // a request outside the file, or of no bytes, is a bug in the caller
+        if (n == 0 || offset >= bytes.size() || n > bytes.size() - offset) {
+            invalid++;
+            return false;
+        }
         if (fail_reads) { return false; }
         memcpy(dst, &bytes[offset], n);
         return true;
@@ -37,7 +43,17 @@ public:
         memcpy(&bytes[offset], src, n);
         return true;
     }
-    bool sync() override { note_thread(); syncs++; return !fail_syncs; }
+    bool sync() override {
+        note_thread();
+        syncs++;
+        if (hold_sync) {
+            in_sync = true;
+            while (hold_sync) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        }
+        return !fail_syncs;
+    }
 
     void note_thread() {
         std::lock_guard<std::mutex> g(lock);
@@ -57,6 +73,10 @@ public:
     bool fail_reads = false;
     bool fail_writes = false;
     bool fail_syncs = false;
+    uint32_t invalid = 0;
+    // sync() waits here, after setting in_sync, until hold_sync is cleared
+    std::atomic<bool> hold_sync{false};
+    std::atomic<bool> in_sync{false};
 };
 
 // single-threaded: callers run service() themselves
@@ -432,6 +452,164 @@ TEST(MissionFileBackend, CallerWaitIsBounded)
     EXPECT_EQ(9, v);
     stop = true;
     service.join();
+}
+
+// reading every page of a file must never ask the file for anything outside it
+TEST(MissionFileBackend, ReadAheadStaysInsideTheFile)
+{
+    for (uint32_t kb : {7U, 8U, 65U, 80U}) {
+        MemIO io(kb * 1024U);
+        auto b = make(io, 4);
+        uint8_t v;
+        for (uint32_t offset = 0; offset < io.bytes.size(); offset += PAGE / 2) {
+            ASSERT_TRUE(b->read(offset, &v, 1)) << kb << " KiB at " << offset;
+        }
+        ASSERT_TRUE(b->read(io.bytes.size() - 1, &v, 1)) << kb;
+        EXPECT_EQ(0u, io.invalid) << kb << " KiB";
+        EXPECT_FALSE(b->io_failed()) << kb << " KiB";
+        EXPECT_TRUE(b->flush()) << kb << " KiB";
+    }
+}
+
+namespace {
+
+// a backend with its own service thread, and a sync that can be held
+struct Threaded {
+    explicit Threaded(uint32_t timeout_ms) : io(2 * PAGE), b(new AP_Mission_FileBackend(io, io.bytes.size(), 2, false, timeout_ms)) {
+        EXPECT_TRUE(b->init());
+    }
+    ~Threaded() {
+        io.hold_sync = false;
+        stop = true;
+        if (service.joinable()) { service.join(); }
+    }
+    void start_service() {
+        service = std::thread([this]() {
+            uint32_t now = 100000;
+            while (!stop) {
+                b->service(now);
+                now += 2000;
+                std::this_thread::sleep_for(std::chrono::microseconds(300));
+            }
+        });
+    }
+    // run flush() on another thread
+    std::future<bool> flush_async() {
+        return std::async(std::launch::async, [this]() { return b->flush(); });
+    }
+    MemIO io;
+    std::unique_ptr<AP_Mission_FileBackend> b;
+    std::atomic<bool> stop{false};
+    std::thread service;
+};
+
+void wait_for(const std::atomic<bool> &flag)
+{
+    for (int i = 0; i < 2000 && !flag; i++) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_TRUE(flag);
+}
+
+}  // namespace
+
+// a flush that arrives while another sync is in progress must not report
+// success until a sync covering its writes has succeeded
+TEST(MissionFileBackend, FlushWaitsForSyncInProgress)
+{
+    Threaded t(5000);
+    t.io.hold_sync = true;
+    const uint8_t v = 5;
+    t.start_service();
+    ASSERT_TRUE(t.b->write(0, &v, 1));
+    wait_for(t.io.in_sync);
+
+    auto flushed = t.flush_async();
+    EXPECT_EQ(std::future_status::timeout, flushed.wait_for(std::chrono::milliseconds(150)));
+    t.io.hold_sync = false;
+    EXPECT_TRUE(flushed.get());
+    EXPECT_EQ(5, t.io.bytes[0]);
+}
+
+TEST(MissionFileBackend, FlushFailsWhenTheSyncInProgressFails)
+{
+    Threaded t(5000);
+    t.io.hold_sync = true;
+    t.io.fail_syncs = true;
+    const uint8_t v = 5;
+    t.start_service();
+    ASSERT_TRUE(t.b->write(0, &v, 1));
+    wait_for(t.io.in_sync);
+
+    auto flushed = t.flush_async();
+    EXPECT_EQ(std::future_status::timeout, flushed.wait_for(std::chrono::milliseconds(150)));
+    t.io.hold_sync = false;
+    EXPECT_FALSE(flushed.get());
+    EXPECT_TRUE(t.b->io_failed());
+
+    // and succeeds once the file works again
+    t.io.fail_syncs = false;
+    EXPECT_TRUE(t.b->flush());
+    EXPECT_FALSE(t.b->io_failed());
+}
+
+TEST(MissionFileBackend, SeveralFlushersAllWait)
+{
+    Threaded t(5000);
+    t.io.hold_sync = true;
+    t.io.fail_syncs = true;
+    const uint8_t v = 5;
+    t.start_service();
+    ASSERT_TRUE(t.b->write(0, &v, 1));
+    wait_for(t.io.in_sync);
+
+    auto first = t.flush_async();
+    auto second = t.flush_async();
+    EXPECT_EQ(std::future_status::timeout, first.wait_for(std::chrono::milliseconds(100)));
+    EXPECT_EQ(std::future_status::timeout, second.wait_for(std::chrono::milliseconds(10)));
+    t.io.hold_sync = false;
+    EXPECT_FALSE(first.get());
+    EXPECT_FALSE(second.get());
+}
+
+// a write made after a flush began is not part of that flush, but must be
+// covered by the next one
+TEST(MissionFileBackend, WriteDuringSyncNeedsItsOwnFlush)
+{
+    Threaded t(5000);
+    t.io.hold_sync = true;
+    const uint8_t a = 1;
+    const uint8_t b = 2;
+    t.start_service();
+    ASSERT_TRUE(t.b->write(0, &a, 1));
+    wait_for(t.io.in_sync);
+
+    auto flushed = t.flush_async();
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    ASSERT_TRUE(t.b->write(1, &b, 1));
+    t.io.hold_sync = false;
+    EXPECT_TRUE(flushed.get());
+    EXPECT_EQ(1, t.io.bytes[0]);
+
+    t.io.in_sync = false;
+    EXPECT_TRUE(t.b->flush());
+    EXPECT_EQ(2, t.io.bytes[1]);
+    EXPECT_EQ(2u, t.io.syncs);
+}
+
+TEST(MissionFileBackend, FlushTimesOutOnAStalledSync)
+{
+    Threaded t(200);
+    t.io.hold_sync = true;
+    const uint8_t v = 5;
+    t.start_service();
+    ASSERT_TRUE(t.b->write(0, &v, 1));
+    wait_for(t.io.in_sync);
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_FALSE(t.b->flush());
+    const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+    EXPECT_LT(waited, 1000);
+    t.io.hold_sync = false;
 }
 
 AP_GTEST_MAIN()
