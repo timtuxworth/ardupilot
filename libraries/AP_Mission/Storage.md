@@ -186,6 +186,24 @@ the old direction encoding on unmarked records. LOITER_TURNS keeps both
 scaling flags. These defaults need no extension and do not change which
 parameters the vehicle executes.
 
+### Original altitude on download
+
+For a stored mission location, execution uses the same `Location` in
+centimetres and the same altitude frame as before. When converting from
+MAVLink, compare the bits of z in metres with the float32 the legacy
+decoder would produce from those centimetres. If they differ, preserve
+the original bits in one additional 12-byte entry. For example, −1.125 m
+executes at −112 cm and downloads as −1.125 m. The home slot is managed
+separately and always reflects the vehicle's home.
+
+The altitude is independent of the parameter blocks. An exactly
+representable altitude costs nothing. Altitude alone uses one entry.
+A waypoint with all four precise parameters and an inexact altitude uses
+three entries (36 bytes) plus the shared trailer. The extra field does
+not activate any parameter overrides. A missing or invalid altitude
+entry falls back to centimetres. If a script changes the stored height,
+the old float is discarded when it no longer converts to that height.
+
 ### NAV_WAYPOINT
 
 Plane stores its legacy integer acceptance and pass-by distances in the
@@ -255,6 +273,32 @@ half precision with saturation. A gimbal motion needs a complete valid
 angle or rate pair. Retract and neutral can omit both. The fallback uses
 an invalid pitch when truncating an angle would incorrectly select angle
 mode. Integer-only flags and device IDs remain in the base record.
+
+### Defined fields retained for download
+
+The following extensions preserve MAVLink values for editing, even when
+the vehicle ignores them. A successful upload does not add vehicle support
+for these actions. In particular, a stored fence mask does **not** select
+which fences are enabled or disabled. The existing handler continues to
+use its configured fences and floor policy.
+
+| Command | Additional fields |
+| --- | --- |
+| NAV_LOITER_UNLIM, NAV_LOITER_TO_ALT | Yaw or heading requirement alongside the radius |
+| NAV_LAND, NAV_TAKEOFF | Landing mode or takeoff flags and numeric yaw |
+| NAV_VTOL_TAKEOFF, NAV_VTOL_LAND | Transition heading or approach altitude and yaw |
+| DO_GO_AROUND, DO_SET_ROI | Go-around altitude or ROI indexes |
+| DO_DIGICAM_CONTROL, DO_SET_CAM_TRIGG_DIST | Shot ID or shutter interval |
+| DO_MOUNT_CONTROL | p4, both int32 coordinates and mount mode |
+| DO_FENCE_ENABLE, DO_AUTOTUNE_ENABLE, DO_VTOL_TRANSITION | Fence mask, axis or immediate flag |
+| ROI location/none, camera zoom/focus, video start/stop, camera trigger distance | Unset selector versus device zero |
+
+LAND and TAKEOFF keep the one-block scalar encoding for fractional p1
+alone. A 1 in its second float signals a second block holding the option
+and yaw. MOUNT_CONTROL uses one block for p4 and mode and one for the
+raw coordinate bits. The other fields above share or use a single block.
+No extension is allocated for values the base format already returns.
+Reserved MAVLink slots are outside the round-trip guarantee.
 
 ### Scalar precision
 
@@ -343,9 +387,12 @@ previous seven bytes. Entries run downwards from the trailer. Each is 12
 bytes: a 15-bit item index with a high continuation bit, eight payload
 bytes and a CRC-16 of the item's 15-byte base record, the index field and
 the payload. Entries are in increasing index order, starting next to the
-trailer, and lookup is a binary search. Each two-block command stores
+trailer, and lookup is a binary search. Four-parameter commands store
 parameters 1 and 3 first, followed by parameters 2 and 4 in a continuation
-with the same index. The command ID determines the required block count.
+with the same index. A final optional altitude entry also sets the high
+bit. Its payload is the tag `ALT1` followed by the float32 bits. Its
+CRC-16 is complemented so a parameter reader cannot mistake this entry
+for block two on an unchanged record. The item index retains all 15 bits.
 
 An entry is used only while the base record it was written for is
 unchanged. If older firmware edits an item, that item reads its legacy
@@ -356,11 +403,10 @@ waypoint, including home.
 
 Start up reads only the trailer and ignores one that is malformed or that
 claims room the records use. A missing, duplicate or damaged block, or
-values the command cannot hold, are ignored and left in place. Changing
-the table moves one entry at a time and writes the count last, so entries
-that are not being changed are never lost, and a cut leaves at worst a
-duplicate which lookup tolerates. A write cut inside an entry fails its
-CRC, so that item reads its base values.
+values the command cannot hold, are ignored and left in place. Individual checksums cannot guarantee a consistent
+group of entries after interrupted direct writes with identical base
+bytes. A trailer read failure can also hide entries. The transaction
+guarantees below apply only to the staged upload path.
 
 The table replaces an earlier prototype layout (an 18-byte `LTR1` footer
 with a whole-mission CRC-32) that never shipped. A mission saved in that
