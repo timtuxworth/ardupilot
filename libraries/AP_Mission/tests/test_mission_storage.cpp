@@ -124,18 +124,21 @@ TEST(MissionStorage, GuidedLimits)
         ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
         EXPECT_FALSE(cmd.has_extension);
         EXPECT_FLOAT_EQ(cmd.precise_p1(), timeout);
+        EXPECT_EQ(cmd.guided_timeout_ms(), uint32_t(timeout) * 1000U);
     }
     item.param1 = 0.75f;
     ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
     ASSERT_TRUE(cmd.has_extension);
     EXPECT_EQ(cmd.p1, 1);
     EXPECT_FLOAT_EQ(cmd.precise_p1(), 0.75f);
+    EXPECT_EQ(cmd.guided_timeout_ms(), 750U);
     EXPECT_FALSE(cmd.extension.valid(cmd.id, 4));
     EXPECT_TRUE(cmd.extension.valid(cmd.id, 5));
     item.param1 = 0.0005f;
     ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
     EXPECT_EQ(cmd.p1, 1);
     EXPECT_FLOAT_EQ(cmd.precise_p1(), 0.0005f);
+    EXPECT_EQ(cmd.guided_timeout_ms(), 1U);
     item.param1 = -1;
     EXPECT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_INVALID_PARAM1);
     item.param1 = 65536;
@@ -184,11 +187,45 @@ TEST(MissionStorage, LegacyCentimetres)
     ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
     EXPECT_EQ(cmd.content.do_engine_control.height_delay_cm, 1);
     ASSERT_TRUE(cmd.has_extension);
+    EXPECT_FLOAT_EQ(cmd.precise_scalar(cmd.content.do_engine_control.height_delay_cm * 0.01f), 0.005f);
     item.param3 = 656;
     EXPECT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_INVALID_PARAM3);
     item.command = MAV_CMD_NAV_ALTITUDE_WAIT;
     item.param3 = 256;
     EXPECT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_INVALID_PARAM3);
+}
+
+TEST(MissionStorage, ScalarExecution)
+{
+    mavlink_mission_item_int_t item {};
+    AP_Mission::Mission_Command cmd {};
+    item.command = MAV_CMD_DO_SET_RESUME_REPEAT_DIST;
+    item.param1 = 0.75f;
+    ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
+    EXPECT_EQ(cmd.p1, 0);
+    EXPECT_FLOAT_EQ(cmd.precise_p1(), 0.75f);
+
+#if AP_MISSION_NAV_PAYLOAD_PLACE_ENABLED
+    item = {};
+    item.command = MAV_CMD_NAV_PAYLOAD_PLACE;
+    item.frame = MAV_FRAME_GLOBAL_RELATIVE_ALT_INT;
+    item.param1 = 0.005f;
+    ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
+    EXPECT_EQ(cmd.p1, 1);
+    EXPECT_FLOAT_EQ(cmd.payload_descent_m(), 0.005f);
+    item.param1 = 0;
+    ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
+    EXPECT_FALSE(cmd.has_extension);
+    EXPECT_FLOAT_EQ(cmd.payload_descent_m(), 0);
+#endif
+
+#if AP_MISSION_MAV_CMD_DO_SET_ROI_WPNEXT_OFFSET_ENABLED
+    item = {};
+    item.command = MAV_CMD_DO_SET_ROI_WPNEXT_OFFSET;
+    item.z = -1.125f;
+    ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
+    EXPECT_FLOAT_EQ(cmd.precise_scalar(cmd.content.wpnext_offset.yaw_offset_cd * 0.01f), -1.125f);
+#endif
 }
 
 TEST(MissionStorage, GimbalModes)
