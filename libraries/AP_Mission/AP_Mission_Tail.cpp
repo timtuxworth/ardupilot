@@ -51,33 +51,33 @@ bool AP_Mission_Tail::write_trailer(uint16_t used)
     return _backend.write(area_end(), t, sizeof(t));
 }
 
-bool AP_Mission_Tail::read_entry(uint16_t pos, Entry &e) const
+AP_Mission_Tail::Status AP_Mission_Tail::read_entry(uint16_t pos, Entry &e) const
 {
     if (pos >= _used || uint32_t(_used - pos) < ENTRY_OVERHEAD) {
-        return false;
+        return Status::CORRUPT;
     }
     const uint32_t top = area_end() - pos;
     uint8_t lt[2];
     if (!_backend.read(top - 2, lt, sizeof(lt))) {
-        return false;
+        return Status::IO_ERROR;
     }
     e.pos = pos;
     e.len = lt[0];
     e.type = lt[1];
     const uint32_t total = uint32_t(e.len) + ENTRY_OVERHEAD;
     if (total > uint32_t(_used - pos)) {
-        return false;
+        return Status::CORRUPT;
     }
     e.crc_ok = false;
     if (e.len <= MAX_PAYLOAD) {
         uint8_t crc;
         if (!_backend.read(top - total, e.payload, e.len) ||
             !_backend.read(top - total + e.len, &crc, 1)) {
-            return false;
+            return Status::IO_ERROR;
         }
         e.crc_ok = (crc == entry_crc(e.type, e.len, e.payload));
     }
-    return true;
+    return Status::OK;
 }
 
 bool AP_Mission_Tail::append(Type type, const uint8_t *payload, uint8_t len, uint32_t records_end)
@@ -129,11 +129,11 @@ void AP_Mission_Tail::trim()
     for (;;) {
         Entry last;
         bool have = false;
-        const bool complete = walk([&](const Entry &e) {
+        const Status status = walk([&](const Entry &e) {
             last = e;
             have = true;
         });
-        if (!complete || !have || !last.crc_ok || last.type != uint8_t(Type::FREE)) {
+        if (status != Status::OK || !have || !last.crc_ok || last.type != uint8_t(Type::FREE)) {
             break;
         }
         _used = last.pos;
@@ -170,20 +170,32 @@ bool AP_Mission_Tail::set_supplement(uint16_t index, uint16_t record_crc, const 
     memcpy(&payload[SUPPLEMENT_HEADER], data, len);
     const uint8_t plen = SUPPLEMENT_HEADER + len;
 
-    // entries below one which can't be followed would never be found
-    if (!walk([](const Entry &) {})) {
+    // entries below one which can't be followed would never be found;
+    // a failed read says nothing about the entries, so leave them alone
+    switch (walk([](const Entry &) {})) {
+    case Status::OK:
+        break;
+    case Status::CORRUPT:
         clear();
+        if (_used != 0) {
+            return false;
+        }
+        break;
+    case Status::IO_ERROR:
+        return false;
     }
 
     // the entry the item has now, if any
     Entry old;
     bool have_old = false;
-    walk([&](const Entry &e) {
-        if (is_supplement(e) && supplement_index(e) == index) {
-            old = e;
-            have_old = true;
-        }
-    });
+    if (walk([&](const Entry &e) {
+            if (is_supplement(e) && supplement_index(e) == index) {
+                old = e;
+                have_old = true;
+            }
+        }) != Status::OK) {
+        return false;
+    }
 
     if (have_old && old.len == plen) {
         return write_payload(old, payload);
