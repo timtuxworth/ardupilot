@@ -33,6 +33,13 @@ public:
                 return 2;
             case MAV_CMD_NAV_WAYPOINT:
                 return 3;
+            case MAV_CMD_DO_GUIDED_LIMITS:
+            case MAV_CMD_DO_SET_RESUME_REPEAT_DIST:
+            case MAV_CMD_NAV_ALTITUDE_WAIT:
+            case MAV_CMD_DO_ENGINE_CONTROL:
+            case MAV_CMD_NAV_PAYLOAD_PLACE:
+            case MAV_CMD_DO_SET_ROI_WPNEXT_OFFSET:
+                return 5;
             default:
                 return 4;
             }
@@ -98,7 +105,7 @@ public:
 
 private:
     static constexpr uint32_t EXTENSION_MAGIC = 0x3152544C; // LTR1
-    static constexpr uint16_t EXTENSION_VERSION = 4;
+    static constexpr uint16_t EXTENSION_VERSION = 5;
     struct PACKED Footer {
         uint32_t magic;
         uint16_t version;
