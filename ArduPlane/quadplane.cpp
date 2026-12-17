@@ -3740,7 +3740,8 @@ bool QuadPlane::verify_vtol_land(void)
         (poscontrol.get_state() == QPOS_LAND_DESCEND ||
          poscontrol.get_state() == QPOS_LAND_FINAL)) {
         const auto &cmd = plane.mission.get_current_nav_cmd();
-        if (cmd.p1 > 0 && plane.current_loc.alt * 0.01 < land_descend_start_alt_m - cmd.p1 * 0.01) {
+        const float limit_m = cmd.payload_descent_m();
+        if (limit_m > 0 && plane.current_loc.alt * 0.01 < land_descend_start_alt_m - limit_m) {
             gcs().send_text(MAV_SEVERITY_INFO,"Payload place aborted");
             poscontrol.set_state(QPOS_LAND_ABORT);
         }
