@@ -18,6 +18,7 @@ public:
         float param4;
         static uint8_t blocks(uint16_t command) {
             switch (command) {
+            case MAV_CMD_DO_MOUNT_CONTROL:
             case MAV_CMD_NAV_WAYPOINT:
             case MAV_CMD_NAV_SCRIPT_TIME:
             case MAV_CMD_NAV_ATTITUDE_TIME:
@@ -26,6 +27,14 @@ public:
             default:
                 return 1;
             }
+        }
+        // LAND and TAKEOFF originally held just a magnitude and a reserved
+        // zero. A one in the reserved field announces a mode/yaw pair.
+        uint8_t required_blocks(uint16_t command) const {
+            if ((command == MAV_CMD_NAV_LAND || command == MAV_CMD_NAV_TAKEOFF) && !is_zero(param3)) {
+                return 2;
+            }
+            return blocks(command);
         }
         bool valid(uint16_t command, uint16_t version) const;
     };
@@ -88,7 +97,7 @@ public:
 
 private:
     // Extension codec level: which commands may carry an extension.
-    static constexpr uint16_t EXTENSION_VERSION = 5;
+    static constexpr uint16_t EXTENSION_VERSION = 6;
     static_assert(sizeof(Extension) == 2 * AP_Mission_Table::BLOCK_BYTES, "extension must fit two blocks");
 #if AP_MISSION_ATOMIC_UPLOAD
     struct PACKED Journal {

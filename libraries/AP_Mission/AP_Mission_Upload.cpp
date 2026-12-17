@@ -226,7 +226,7 @@ bool AP_Mission_Storage::commit(const Item *items, uint16_t count, AP_Int16 &tot
             if (!items[i].value.valid(items[i].record.id(), EXTENSION_VERSION)) {
                 return false;
             }
-            header.extensions += Extension::blocks(items[i].record.id());
+            header.extensions += items[i].value.required_blocks(items[i].record.id());
         }
     }
     if (FIRST_CMD + header.length() > header.size) {
@@ -239,7 +239,7 @@ bool AP_Mission_Storage::commit(const Item *items, uint16_t count, AP_Int16 &tot
     uint32_t slot_count = 0;
     for (uint16_t i = 1; i < count; i++) {
         memcpy(data + (i - 1U) * sizeof(Record), &items[i].record, sizeof(Record));
-        const uint8_t blocks = items[i].precise ? Extension::blocks(items[i].record.id()) : 0;
+        const uint8_t blocks = items[i].precise ? items[i].value.required_blocks(items[i].record.id()) : 0;
         for (uint8_t block = 0; block < blocks; block++) {
             const uint32_t offset = header.length() - AP_Mission_Table::TRAILER_SIZE -
                                     (slot_count + 1U) * AP_Mission_Table::ENTRY_SIZE;
