@@ -1066,6 +1066,26 @@ class AutoTestCopter(vehicle_test_suite.TestSuite):
         """A sub-second hold must stop the vehicle before the next leg"""
         self.check_waypoint_hold(mavutil.mavlink.MAV_CMD_NAV_WAYPOINT)
 
+    def GuidedTimeoutPrecision(self):
+        """A half-second guided limit must neither disable the timer nor round up to one second"""
+        self.set_message_rate_hz(mavutil.mavlink.MAVLINK_MSG_ID_MISSION_CURRENT, 20)
+        self.set_message_rate_hz(mavutil.mavlink.MAVLINK_MSG_ID_SYSTEM_TIME, 20)
+        self.start_flying_simple_relhome_mission([
+            (mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 20),
+            self.create_MISSION_ITEM_INT(mavutil.mavlink.MAV_CMD_DO_GUIDED_LIMITS, p1=0.5),
+            self.create_MISSION_ITEM_INT(mavutil.mavlink.MAV_CMD_NAV_GUIDED_ENABLE, p1=1),
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 30, 0, 20),
+            (mavutil.mavlink.MAV_CMD_NAV_RETURN_TO_LAUNCH, 0, 0, 0),
+        ])
+        self.wait_current_waypoint(3)
+        start = self.get_sim_time_cached()
+        self.wait_current_waypoint(4, timeout=3)
+        elapsed = self.get_sim_time_cached() - start
+        self.progress("Guided leg lasted %.3f s" % elapsed)
+        if not 0.3 <= elapsed <= 0.8:
+            raise NotAchievedException("Unexpected guided timeout %.3f s" % elapsed)
+        self.wait_disarmed()
+
     def SplineHoldPrecision(self):
         """Verify a fractional spline delay stops the vehicle"""
         self.check_waypoint_hold(mavutil.mavlink.MAV_CMD_NAV_SPLINE_WAYPOINT)
@@ -23856,6 +23876,7 @@ class AutoTestCopter(vehicle_test_suite.TestSuite):
             self.WPArcs2,
             self.WaypointHoldPrecision,
             self.SplineHoldPrecision,
+            self.GuidedTimeoutPrecision,
             self.WPArcDelay,
             self.WPArcSplineDefinedStart,
             self.BatteryFailsafeBrakeLandNoGPS,
