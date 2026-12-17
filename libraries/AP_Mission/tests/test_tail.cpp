@@ -28,6 +28,34 @@ public:
     std::vector<uint8_t> bytes;
 };
 
+// fails the n'th read, or the n'th write, counting from when armed
+class FailingBackend : public MemBackend {
+public:
+    using MemBackend::MemBackend;
+    bool read(uint32_t offset, void *dst, size_t n) const override {
+        if (fail_read && reads++ == fail_read - 1) {
+            return false;
+        }
+        return MemBackend::read(offset, dst, n);
+    }
+    bool write(uint32_t offset, const void *src, size_t n) override {
+        if (fail_write && writes++ == fail_write - 1) {
+            return false;
+        }
+        return MemBackend::write(offset, src, n);
+    }
+    void arm(uint32_t read_n, uint32_t write_n) {
+        fail_read = read_n;
+        fail_write = write_n;
+        reads = 0;
+        writes = 0;
+    }
+    uint32_t fail_read = 0;
+    uint32_t fail_write = 0;
+    mutable uint32_t reads = 0;
+    uint32_t writes = 0;
+};
+
 constexpr uint32_t SIZE = 400;
 constexpr uint32_t TRAILER = AP_Mission_Tail::TRAILER_SIZE;
 constexpr uint32_t OVERHEAD = AP_Mission_Tail::ENTRY_OVERHEAD;
@@ -265,6 +293,70 @@ TEST(MissionTail, BrokenStackIsReset)
     ASSERT_TRUE(t2.set_supplement(3, 1, a, sizeof(a), 100));
     EXPECT_TRUE(has(t2, 3, 1, {1, 2}));
     EXPECT_EQ(TRAILER + SUPP + 2 + OVERHEAD, t2.reserved_bytes());
+}
+
+// a read which fails while setting a supplement must not cost the others
+TEST(MissionTail, ReadErrorKeepsOtherSupplements)
+{
+    const uint8_t a[] {1, 2};
+    const uint8_t b[] {3, 4, 5};
+    bool failed_any = false;
+    for (uint32_t n = 1; n < 40; n++) {
+        FailingBackend mem(SIZE);
+        AP_Mission_Tail tail(mem);
+        tail.load(0);
+        ASSERT_TRUE(tail.set_supplement(1, 1, a, sizeof(a), 100));
+        ASSERT_TRUE(tail.set_supplement(2, 1, a, sizeof(a), 100));
+        mem.arm(n, 0);
+        const bool ok = tail.set_supplement(3, 1, b, sizeof(b), 100);
+        mem.arm(0, 0);
+        if (!ok) {
+            failed_any = true;
+        }
+        EXPECT_TRUE(has(tail, 1, 1, {1, 2})) << "read " << n;
+        EXPECT_TRUE(has(tail, 2, 1, {1, 2})) << "read " << n;
+        // and what was durable is still there after a reload
+        AP_Mission_Tail t2(mem);
+        t2.load(100);
+        EXPECT_TRUE(has(t2, 1, 1, {1, 2})) << "read " << n;
+        EXPECT_TRUE(has(t2, 2, 1, {1, 2})) << "read " << n;
+        // the retry succeeds
+        ASSERT_TRUE(tail.set_supplement(3, 1, b, sizeof(b), 100)) << "read " << n;
+        EXPECT_TRUE(has(tail, 3, 1, {3, 4, 5})) << "read " << n;
+        EXPECT_TRUE(has(tail, 1, 1, {1, 2})) << "read " << n;
+    }
+    EXPECT_TRUE(failed_any);
+}
+
+// a write which fails while replacing or adding leaves the others readable
+TEST(MissionTail, WriteErrorKeepsOtherSupplements)
+{
+    const uint8_t a[] {1, 2};
+    const uint8_t b[] {3, 4, 5};
+    bool failed_any = false;
+    for (uint32_t n = 1; n < 12; n++) {
+        FailingBackend mem(SIZE);
+        AP_Mission_Tail tail(mem);
+        tail.load(0);
+        ASSERT_TRUE(tail.set_supplement(1, 1, a, sizeof(a), 100));
+        ASSERT_TRUE(tail.set_supplement(2, 1, a, sizeof(a), 100));
+        mem.arm(0, n);
+        // a different length so the old entry is replaced, not rewritten
+        const bool ok = tail.set_supplement(1, 1, b, sizeof(b), 100);
+        mem.arm(0, 0);
+        if (!ok) {
+            failed_any = true;
+        }
+        EXPECT_TRUE(has(tail, 2, 1, {1, 2})) << "write " << n;
+        AP_Mission_Tail t2(mem);
+        t2.load(100);
+        EXPECT_TRUE(has(t2, 2, 1, {1, 2})) << "write " << n;
+        EXPECT_TRUE(ok ? has(t2, 1, 1, {3, 4, 5}) : has(t2, 1, 1, {1, 2})) << "write " << n;
+        ASSERT_TRUE(tail.set_supplement(1, 1, b, sizeof(b), 100)) << "write " << n;
+        EXPECT_TRUE(has(tail, 1, 1, {3, 4, 5})) << "write " << n;
+        EXPECT_TRUE(has(tail, 2, 1, {1, 2})) << "write " << n;
+    }
+    EXPECT_TRUE(failed_any);
 }
 
 // entries of a type we don't know are skipped by their length

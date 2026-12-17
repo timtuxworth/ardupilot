@@ -105,9 +105,15 @@ private:
 
     uint32_t area_end() const { return _backend.size() - TRAILER_SIZE; }
 
-    // read the entry at pos; false if the stack can't be followed any
-    // further from here
-    bool read_entry(uint16_t pos, Entry &e) const;
+    // result of reading the stack: CORRUPT means it can't be followed any
+    // further from here, IO_ERROR that a read failed and nothing is known
+    enum class Status : uint8_t {
+        OK,
+        CORRUPT,
+        IO_ERROR,
+    };
+
+    Status read_entry(uint16_t pos, Entry &e) const;
 
     static uint8_t entry_crc(uint8_t type, uint8_t len, const uint8_t *payload);
     bool write_trailer(uint16_t used);
@@ -115,18 +121,19 @@ private:
     bool write_payload(const Entry &e, const uint8_t *payload);
     bool free_entry(const Entry &e);
 
-    // call fn for each entry, oldest first. False if the stack could not
-    // be followed all the way to its end
+    // call fn for each entry, oldest first, until the stack can't be
+    // followed any further
     template <typename F>
-    bool walk(F fn) const {
+    Status walk(F fn) const {
         Entry e;
         for (uint16_t pos = 0; pos < _used; pos += e.len + ENTRY_OVERHEAD) {
-            if (!read_entry(pos, e)) {
-                return false;
+            const Status status = read_entry(pos, e);
+            if (status != Status::OK) {
+                return status;
             }
             fn(e);
         }
-        return true;
+        return Status::OK;
     }
 
     // pop free entries off the newest end of the stack
