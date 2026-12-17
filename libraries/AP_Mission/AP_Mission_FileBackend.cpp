@@ -23,6 +23,9 @@ AP_Mission_FileBackend::AP_Mission_FileBackend(AP_Mission_PageIO &io, uint32_t s
     _io_failed(false),
     _needs_sync(false),
     _flush_requested(false),
+    _write_gen(0),
+    _durable_gen(0),
+    _fail_count(0),
     _last_clean_ms(0),
     _last_fail_ms(0),
     _last_wanted(NO_PAGE),
@@ -156,6 +159,7 @@ bool AP_Mission_FileBackend::access(uint32_t number, uint32_t in_page, uint32_t 
                     memcpy(&p->data[in_page], src, chunk);
                     p->dirty = true;
                     p->version++;
+                    _write_gen++;
                     _needs_sync = true;
                 } else {
                     memcpy(dst, &p->data[in_page], chunk);
@@ -254,14 +258,24 @@ bool AP_Mission_FileBackend::flush()
         return false;
     }
     const uint32_t start_ms = AP_HAL::millis();
+    uint32_t target;
+    uint32_t fails;
+    {
+        WITH_SEMAPHORE(_sem);
+        target = _write_gen;
+        fails = _fail_count;
+    }
     int8_t slot = -1;
     bool expired = false;
     bool ok = false;
     for (;;) {
         {
             WITH_SEMAPHORE(_sem);
-            if (!any_dirty() && !_needs_sync) {
-                ok = !_io_failed;
+            if (int32_t(_durable_gen - target) >= 0) {
+                ok = true;
+                break;
+            }
+            if (_fail_count != fails) {
                 break;
             }
             _flush_requested = true;
@@ -271,10 +285,6 @@ bool AP_Mission_FileBackend::flush()
         }
         if (_inline) {
             service(AP_HAL::millis());
-            WITH_SEMAPHORE(_sem);
-            if (_io_failed) {
-                break;
-            }
             continue;
         }
         if (expired || int32_t(start_ms + _timeout_ms - AP_HAL::millis()) <= 0) {
@@ -296,6 +306,7 @@ void AP_Mission_FileBackend::note_failure(bool failed)
     _io_failed = failed;
     if (failed) {
         _last_fail_ms = _now_ms;
+        _fail_count++;
     }
 }
 
@@ -358,6 +369,10 @@ bool AP_Mission_FileBackend::write_out(Page &p)
 
 bool AP_Mission_FileBackend::load_page(uint32_t number, bool readahead)
 {
+    if (number * PAGE_SIZE >= _size) {
+        // not a page of this file
+        return false;
+    }
     Page *victim;
     for (;;) {
         victim = choose_victim(!readahead, readahead);
@@ -413,7 +428,7 @@ bool AP_Mission_FileBackend::load_wanted()
         return false;
     }
     const bool ok = load_page(number, false);
-    if (ok && _last_wanted != NO_PAGE && number == _last_wanted + 1) {
+    if (ok && _last_wanted != NO_PAGE && number == _last_wanted + 1 && (number + 1) * PAGE_SIZE < _size) {
         // a forward scan: have the next page ready
         WITH_SEMAPHORE(_sem);
         _readahead = number + 1;
@@ -477,6 +492,7 @@ void AP_Mission_FileBackend::service(uint32_t now_ms)
     }
 
     bool need_sync;
+    uint32_t sync_gen = 0;
     {
         WITH_SEMAPHORE(_sem);
         need_sync = _needs_sync && !any_dirty();
@@ -485,12 +501,15 @@ void AP_Mission_FileBackend::service(uint32_t now_ms)
         }
         if (need_sync) {
             _needs_sync = false;
+            // every write so far is in the file, the sync makes them durable
+            sync_gen = _write_gen;
         }
     }
     if (need_sync) {
         worked = true;
         if (_io.sync()) {
             WITH_SEMAPHORE(_sem);
+            _durable_gen = sync_gen;
             _last_clean_ms = now_ms;
             _io_failed = false;
         } else {
@@ -498,6 +517,7 @@ void AP_Mission_FileBackend::service(uint32_t now_ms)
             _needs_sync = true;
             _io_failed = true;
             _last_fail_ms = now_ms;
+            _fail_count++;
         }
     }
 

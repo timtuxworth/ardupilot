@@ -112,6 +112,11 @@ private:
     mutable bool _io_failed;
     mutable bool _needs_sync;
     mutable bool _flush_requested;
+    // writes are numbered. A flush waits until the number it started
+    // with has been synced, and gives up if a file access fails meanwhile
+    mutable uint32_t _write_gen;
+    uint32_t _durable_gen;
+    uint32_t _fail_count;
     uint32_t _last_clean_ms;
     uint32_t _last_fail_ms;
     uint32_t _last_wanted;
