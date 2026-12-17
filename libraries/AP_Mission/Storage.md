@@ -276,23 +276,27 @@ than one second. Sub-centimetre engine delays and descent limits become
 one centimetre.
 The pitch and roll offsets in p5 and p6 are integers on MISSION_ITEM_INT.
 
-### Execution changes not included
+### Scalar execution
 
-These values are stored and returned exactly, but vehicles still act on
-the base record, rounded as in the table above. The change that made
-vehicles use the precise values (commit `d00fac5ec5` on
-`mission-command-precision`) is left out of this branch, because it alters
-timer and threshold behaviour on four vehicles and needs its own review:
+When extensions are enabled, each consumer uses the stored scalar if
+available and the base field otherwise. This changes execution of
+fractional commands without changing the record or table layout.
 
-- DO_GUIDED_LIMITS timeout in milliseconds (Copter, Rover, Sub).
-- NAV_PAYLOAD_PLACE descent limit in metres (Copter, QuadPlane).
-- DO_ENGINE_CONTROL height delay (Plane).
-- NAV_ALTITUDE_WAIT wiggle interval in milliseconds (Plane).
-- DO_SET_RESUME_REPEAT_DIST as a float (AP_Mission).
-- DO_SET_ROI_WPNEXT_OFFSET yaw offset (AP_Mission).
+- Copter, Rover and Sub apply guided timeouts in milliseconds, rounding
+  positive fractions of a millisecond up. Zero remains unlimited.
+- Plane uses the fractional altitude-wait interval for the time-to-altitude
+  check and the elapsed-time threshold. A running wiggle finishes before
+  another can start. The mission update rate also limits timing resolution.
+- Copter and QuadPlane use the payload descent limit in metres. Plane
+  passes engine start height to the engine controller in metres.
+- AP_Mission retains a floating-point rewind distance in metres and
+  passes the yaw offset in degrees to the mount.
 
-The autotests for the guided timeout and the sub-second wiggle went with
-it (`GuidedTimeoutPrecision`, `AltitudeWaitPrecision`).
+The precision of the stored command does not imply equivalent sensor or
+actuator resolution. Copter GuidedTimeoutPrecision measures the guided
+leg duration. Plane AltitudeWaitPrecision measures elevator cycles at a
+5.5 s setting to distinguish them from the 6 s legacy fallback. Copter
+ResumeRepeatPrecision checks the distance set by the command handler.
 
 Run `Tools/autotest/mission_command_audit.py build/sitl/bin/arduplane plane.csv`
 from the repository root with MAVLink 2 enabled, the pinned dialect XML
