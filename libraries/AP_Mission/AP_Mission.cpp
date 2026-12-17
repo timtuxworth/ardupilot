@@ -2917,7 +2917,6 @@ bool AP_Mission::mission_cmd_to_mavlink_int(const AP_Mission::Mission_Command& c
                 // interpret it
                 return false;
             }
-            packet.z = cmd.content.location.alt * 0.01f;
             packet.frame = MAV_FRAME_GLOBAL_TERRAIN_ALT;
         }
 #else
