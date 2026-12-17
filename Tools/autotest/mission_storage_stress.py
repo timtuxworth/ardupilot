@@ -365,6 +365,34 @@ def waypoint_versions(binary, previous, directory):
     print("Passed v2/v3 mixed extension round trip", flush=True)
 
 
+def prototype_roundtrip(binary, prototype, directory, sd_kb):
+    # An image written by the earlier prototype must be read in full, edited,
+    # and still read by the prototype, with the same storage size.
+    mixed = [HOME] + EXAMPLES
+    if sd_kb:
+        with boot(prototype, directory) as link:
+            link.mav.param_set_send(1, 1, b"BRD_SD_MISSION", sd_kb, M.MAV_PARAM_TYPE_REAL32)
+            ack = receive(link, "PARAM_VALUE")
+            if ack.param_id != "BRD_SD_MISSION" or ack.param_value != sd_kb:
+                raise RuntimeError(ack)
+    with boot(prototype, directory) as link:
+        transfer(link, mixed)
+        verify(link, mixed)
+    with boot(binary, directory) as link:
+        verify(link, mixed)
+        edited = list(mixed)
+        edited[3] = (TIME, 0.5, -2.5)
+        edited[1] = (WP, 0, 0)
+        transfer(link, [edited[1]], start=1)
+        transfer(link, [edited[3]], start=3)
+        verify(link, edited)
+    with boot(prototype, directory) as link:
+        verify(link, edited)
+    with boot(binary, directory) as link:
+        verify(link, edited)
+    print("Passed prototype image round trip storage=%u" % sd_kb, flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -373,6 +401,7 @@ def main():
     parser.add_argument("--storage", type=int, nargs="+", default=[0, 64, 80])
     parser.add_argument("--legacy", type=Path)
     parser.add_argument("--previous", type=Path)
+    parser.add_argument("--prototype", type=Path, help="Earlier prototype that reads the same images")
     parser.add_argument("--instance", type=int, default=72)
     parser.add_argument("--waypoints-only", action="store_true")
     parser.add_argument("--flash-only", action="store_true")
@@ -383,6 +412,11 @@ def main():
     if args.previous:
         with tempfile.TemporaryDirectory() as directory:
             waypoint_versions(binary, args.previous.resolve(), directory)
+    if args.prototype:
+        for sd_kb in args.storage:
+            with tempfile.TemporaryDirectory() as directory:
+                prototype_roundtrip(binary, args.prototype.resolve(), directory, sd_kb)
+        return
     if args.waypoints_only:
         if not args.legacy:
             parser.error("--waypoints-only requires --legacy")

@@ -347,7 +347,9 @@ bool StorageAccess::attach_file(const char *filename, uint16_t size_kbyte)
         // only one attach per boot
         return false;
     }
-    const uint32_t size = MIN(uint32_t(AP_STORAGE_FILE_MAX_KB), uint32_t(size_kbyte)) * 1024U;
+    // up to 64 KB the file is one byte short of 64 KB, as it always has been
+    const uint32_t size = size_kbyte <= 64 ? MIN(0xFFFFU, size_kbyte * 1024U) :
+                          MIN(uint32_t(AP_STORAGE_FILE_MAX_KB), uint32_t(size_kbyte)) * 1024U;
     auto *newfile = NEW_NOTHROW FileStorage;
     if (newfile == nullptr) {
         AP_BoardConfig::allocation_error("StorageFile");
