@@ -7889,15 +7889,22 @@ return update()
 
     def SDCardWPTest(self):
         '''test BRD_SD_MISSION support'''
+        self.sdcard_wp_test(64, (65536 // 15) - 1)
+
+    def SDCardWPTestLarge(self):
+        '''test BRD_SD_MISSION support beyond 64k of storage'''
+        self.sdcard_wp_test(256, 16000)
+
+    def sdcard_wp_test(self, size_kb, count):
         spiral_script = "mission_spiral.lua"
 
         self.context_push()
         self.install_example_script_context(spiral_script)
         self.context_collect('STATUSTEXT')
         self.set_parameters({
-            "BRD_SD_MISSION" : 64,
+            "BRD_SD_MISSION" : size_kb,
             "SCR_ENABLE" : 1,
-            "SCR_VM_I_COUNT" : 1000000
+            "SCR_VM_I_COUNT" : max(1000000, count * 300)
             })
 
         self.wait_ready_to_arm()
@@ -7910,8 +7917,6 @@ return update()
             "SCR_USER4": 149.16525, # lon
             "SCR_USER5": 684.13, # alt
         })
-
-        count = (65536 // 15) - 1
 
         self.progress("Creating spiral mission of size %s" % count)
         self.set_parameter("SCR_USER1", count)
@@ -7929,49 +7934,50 @@ return update()
         self.set_parameter("SCR_USER6", count)
         self.wait_text("Compared spiral of size %u OK" % count, check_context=True)
 
-        # Grow the same legacy file, then exercise the final partial cache
-        # page and the first records whose byte offsets exceed UINT16_MAX.
-        self.set_parameter("SCR_USER6", 0)
-        self.set_parameter("BRD_SD_MISSION", 80)
-        self.context_clear_collection("STATUSTEXT")
-        self.reboot_sitl()
-        self.wait_text("Loaded spiral mission creator", check_context=True)
-        self.assert_parameter_value("MIS_TOTAL", count)
-        self.set_parameter("SCR_USER6", count)
-        self.wait_text("Compared spiral of size %u OK" % count, check_context=True)
-
-        count = (80 * 1024 - 4) // 15
-        self.set_parameter("SCR_USER6", 0)
-        self.set_parameter("SCR_USER1", count)
-        self.wait_text("Created spiral of size %u" % count, check_context=True)
-        self.assert_parameter_value("MIS_TOTAL", count)
-        self.context_clear_collection("STATUSTEXT")
-        self.reboot_sitl()
-        self.wait_text("Loaded spiral mission creator", check_context=True)
-        self.assert_parameter_value("MIS_TOTAL", count)
-        self.set_parameter("SCR_USER6", count)
-        self.wait_text("Compared spiral of size %u OK" % count, check_context=True)
-
-        # Simulate a newer firmware format. Restore the fixture before
-        # leaving so later tests can use this storage area.
-        with open("mission.stg", "rb") as f:
-            original = f.read()
-        if len(original) != 80 * 1024 or original[:4] != bytes.fromhex("ae650000"):
-            raise NotAchievedException("Unexpected mission size or legacy header")
-        for invalid in (b"NEXT" + original[4:], original[:-32]):
-            try:
-                with open("mission.stg", "wb") as f:
-                    f.write(invalid)
-                self.reboot_sitl()
-                self.assert_parameter_value("MIS_TOTAL", 0)
-                with open("mission.stg", "rb") as f:
-                    if f.read() != invalid:
-                        raise NotAchievedException("Invalid mission was modified")
-            finally:
-                with open("mission.stg", "wb") as f:
-                    f.write(original)
+        if size_kb == 64:
+            # Grow the same legacy file, then exercise the final partial cache
+            # page and the first records whose byte offsets exceed UINT16_MAX.
+            self.set_parameter("SCR_USER6", 0)
+            self.set_parameter("BRD_SD_MISSION", 80)
+            self.context_clear_collection("STATUSTEXT")
             self.reboot_sitl()
+            self.wait_text("Loaded spiral mission creator", check_context=True)
             self.assert_parameter_value("MIS_TOTAL", count)
+            self.set_parameter("SCR_USER6", count)
+            self.wait_text("Compared spiral of size %u OK" % count, check_context=True)
+
+            count = (80 * 1024 - 4) // 15
+            self.set_parameter("SCR_USER6", 0)
+            self.set_parameter("SCR_USER1", count)
+            self.wait_text("Created spiral of size %u" % count, check_context=True)
+            self.assert_parameter_value("MIS_TOTAL", count)
+            self.context_clear_collection("STATUSTEXT")
+            self.reboot_sitl()
+            self.wait_text("Loaded spiral mission creator", check_context=True)
+            self.assert_parameter_value("MIS_TOTAL", count)
+            self.set_parameter("SCR_USER6", count)
+            self.wait_text("Compared spiral of size %u OK" % count, check_context=True)
+
+            # Simulate a newer firmware format. Restore the fixture before
+            # leaving so later tests can use this storage area.
+            with open("mission.stg", "rb") as f:
+                original = f.read()
+            if len(original) != 80 * 1024 or original[:4] != bytes.fromhex("ae650000"):
+                raise NotAchievedException("Unexpected mission size or legacy header")
+            for invalid in (b"NEXT" + original[4:], original[:-32]):
+                try:
+                    with open("mission.stg", "wb") as f:
+                        f.write(invalid)
+                    self.reboot_sitl()
+                    self.assert_parameter_value("MIS_TOTAL", 0)
+                    with open("mission.stg", "rb") as f:
+                        if f.read() != invalid:
+                            raise NotAchievedException("Invalid mission was modified")
+                finally:
+                    with open("mission.stg", "wb") as f:
+                        f.write(original)
+                self.reboot_sitl()
+                self.assert_parameter_value("MIS_TOTAL", count)
 
         self.context_pop()
         self.wait_ready_to_arm()
@@ -17064,6 +17070,7 @@ return update, 200
             self.MANUAL_CONTROL,
             self.MissionInternalCapacity,
             self.SDCardWPTest,
+            self.SDCardWPTestLarge,
             self.SagetechMXS,
             self.MAV_CMD_GUIDED_CHANGE_ALTITUDE,
             self.MAV_CMD_PREFLIGHT_CALIBRATION,

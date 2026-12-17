@@ -1,6 +1,23 @@
 #include <AP_HAL/AP_HAL_Boards.h>
 #include <AP_Mount/AP_Mount_config.h>
 
+// mission held in a microSD file behind a page cache, for BRD_SD_MISSION
+// above AP_MISSION_PAGED_MIN_KB. Not yet enabled on hardware.
+#ifndef AP_MISSION_PAGED_STORAGE
+#define AP_MISSION_PAGED_STORAGE (AP_SDCARD_STORAGE_ENABLED && CONFIG_HAL_BOARD == HAL_BOARD_SITL)
+#endif
+
+// callers of the paged file run its IO themselves instead of waiting for
+// the IO thread. SITL needs this: its clock only runs while the main
+// thread does, so a thread waiting on the IO thread can hang.
+#ifndef AP_MISSION_PAGED_SERVICE_INLINE
+#define AP_MISSION_PAGED_SERVICE_INLINE (CONFIG_HAL_BOARD == HAL_BOARD_SITL)
+#endif
+
+#ifndef AP_MISSION_PAGED_MIN_KB
+#define AP_MISSION_PAGED_MIN_KB 64
+#endif
+
 #ifndef AP_MISSION_ENABLED
 #define AP_MISSION_ENABLED 1
 #endif
@@ -24,9 +41,6 @@
 #ifndef AP_MISSION_GLOBAL_INT_FRAMES_ENABLED
 #define AP_MISSION_GLOBAL_INT_FRAMES_ENABLED HAL_MAVLINK_BINDINGS_ENABLED
 #endif  // AP_MISSION_GLOBAL_INT_FRAMES_ENABLED
-
-// Synchronous cache misses still need latency testing before hardware use.
-#define AP_MISSION_PAGED_STORAGE (AP_SDCARD_STORAGE_ENABLED && CONFIG_HAL_BOARD == HAL_BOARD_SITL)
 
 // Keep the prototype off hardware pending storage timing and power-loss tests.
 #ifndef AP_MISSION_EXTENSIONS_ENABLED

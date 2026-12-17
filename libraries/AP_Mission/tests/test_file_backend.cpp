@@ -1,0 +1,437 @@
+#include <AP_gtest.h>
+
+#include <AP_Mission/AP_Mission_FileBackend.h>
+#include <AP_Mission/AP_Mission_Tail.h>
+
+#include <atomic>
+#include <chrono>
+#include <memory>
+#include <mutex>
+#include <random>
+#include <set>
+#include <string.h>
+#include <thread>
+#include <vector>
+
+const AP_HAL::HAL &hal = AP_HAL::get_HAL();
+
+namespace {
+
+constexpr uint32_t PAGE = AP_Mission_FileBackend::PAGE_SIZE;
+
+// file held in memory, counting the operations the cache makes
+class MemIO : public AP_Mission_PageIO {
+public:
+    explicit MemIO(uint32_t size) : bytes(size, 0) {}
+    bool read(uint32_t offset, void *dst, uint32_t n) override {
+        note_thread();
+        reads.push_back(offset / PAGE);
+        if (fail_reads) { return false; }
+        memcpy(dst, &bytes[offset], n);
+        return true;
+    }
+    bool write(uint32_t offset, const void *src, uint32_t n) override {
+        note_thread();
+        writes.push_back(offset / PAGE);
+        if (fail_writes) { return false; }
+        memcpy(&bytes[offset], src, n);
+        return true;
+    }
+    bool sync() override { note_thread(); syncs++; return !fail_syncs; }
+
+    void note_thread() {
+        std::lock_guard<std::mutex> g(lock);
+        threads.insert(std::this_thread::get_id());
+        if (delay_ms > 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
+        }
+    }
+    std::mutex lock;
+    std::set<std::thread::id> threads;
+    uint32_t delay_ms = 0;
+
+    std::vector<uint8_t> bytes;
+    std::vector<uint32_t> reads;
+    std::vector<uint32_t> writes;
+    uint32_t syncs = 0;
+    bool fail_reads = false;
+    bool fail_writes = false;
+    bool fail_syncs = false;
+};
+
+// single-threaded: callers run service() themselves
+std::unique_ptr<AP_Mission_FileBackend> make(MemIO &io, uint8_t pages)
+{
+    std::unique_ptr<AP_Mission_FileBackend> b(new AP_Mission_FileBackend(io, io.bytes.size(), pages, true));
+    EXPECT_TRUE(b->init());
+    return b;
+}
+
+}
+
+TEST(MissionFileBackend, ReadHitsAfterMiss)
+{
+    MemIO io(5 * PAGE);
+    io.bytes[10] = 42;
+    auto b = make(io, 2);
+    uint8_t v = 0;
+    ASSERT_TRUE(b->read(10, &v, 1));
+    EXPECT_EQ(42, v);
+    ASSERT_TRUE(b->read(11, &v, 1));
+    EXPECT_EQ(1u, b->stats().misses);
+    EXPECT_EQ(1u, b->stats().hits);
+    EXPECT_EQ(1u, io.reads.size());
+}
+
+TEST(MissionFileBackend, StraddlesPages)
+{
+    MemIO io(3 * PAGE);
+    auto b = make(io, 2);
+    uint8_t in[20], out[20];
+    for (int i = 0; i < 20; i++) { in[i] = i + 1; }
+    ASSERT_TRUE(b->write(PAGE - 10, in, sizeof(in)));
+    ASSERT_TRUE(b->read(PAGE - 10, out, sizeof(out)));
+    EXPECT_EQ(0, memcmp(in, out, sizeof(in)));
+    ASSERT_TRUE(b->flush());
+    EXPECT_EQ(0, memcmp(in, &io.bytes[PAGE - 10], sizeof(in)));
+}
+
+TEST(MissionFileBackend, WriteBackOnlyOnFlush)
+{
+    MemIO io(2 * PAGE);
+    auto b = make(io, 2);
+    const uint8_t v = 7;
+    ASSERT_TRUE(b->write(5, &v, 1));
+    EXPECT_TRUE(io.writes.empty());
+    EXPECT_EQ(0, io.bytes[5]);
+    ASSERT_TRUE(b->flush());
+    EXPECT_EQ(7, io.bytes[5]);
+    EXPECT_EQ(1u, io.syncs);
+    // nothing more to do
+    ASSERT_TRUE(b->flush());
+    EXPECT_EQ(1u, io.syncs);
+}
+
+TEST(MissionFileBackend, ReplacementPrefersCleanPage)
+{
+    MemIO io(4 * PAGE);
+    auto b = make(io, 2);
+    uint8_t v = 1;
+    ASSERT_TRUE(b->write(0, &v, 1));        // page 0 dirty
+    ASSERT_TRUE(b->read(PAGE, &v, 1));      // page 1 clean
+    ASSERT_TRUE(b->read(2 * PAGE, &v, 1));  // must evict page 1
+    EXPECT_TRUE(io.writes.empty());
+}
+
+TEST(MissionFileBackend, AllDirtyWritesOutOne)
+{
+    MemIO io(4 * PAGE);
+    auto b = make(io, 2);
+    const uint8_t v = 9;
+    ASSERT_TRUE(b->write(0, &v, 1));
+    ASSERT_TRUE(b->write(PAGE, &v, 1));
+    uint8_t r;
+    ASSERT_TRUE(b->read(2 * PAGE, &r, 1));
+    ASSERT_EQ(1u, io.writes.size());
+    // the least recently used page went out
+    EXPECT_EQ(0u, io.writes[0]);
+    EXPECT_EQ(9, io.bytes[0]);
+}
+
+TEST(MissionFileBackend, ReadFailureIsReturned)
+{
+    MemIO io(2 * PAGE);
+    auto b = make(io, 2);
+    io.fail_reads = true;
+    uint8_t v;
+    EXPECT_FALSE(b->read(0, &v, 1));
+    io.fail_reads = false;
+    EXPECT_TRUE(b->read(0, &v, 1));
+}
+
+TEST(MissionFileBackend, WriteFailureKeepsPageDirty)
+{
+    MemIO io(2 * PAGE);
+    auto b = make(io, 2);
+    const uint8_t v = 3;
+    ASSERT_TRUE(b->write(0, &v, 1));
+    io.fail_writes = true;
+    EXPECT_FALSE(b->flush());
+    EXPECT_TRUE(b->io_failed());
+    io.fail_writes = false;
+    EXPECT_TRUE(b->flush());
+    EXPECT_FALSE(b->io_failed());
+    EXPECT_EQ(3, io.bytes[0]);
+}
+
+TEST(MissionFileBackend, SyncFailureIsRetried)
+{
+    MemIO io(2 * PAGE);
+    auto b = make(io, 2);
+    const uint8_t v = 3;
+    ASSERT_TRUE(b->write(0, &v, 1));
+    io.fail_syncs = true;
+    EXPECT_FALSE(b->flush());
+    io.fail_syncs = false;
+    EXPECT_TRUE(b->flush());
+    EXPECT_EQ(2u, io.syncs);
+}
+
+TEST(MissionFileBackend, OutOfRange)
+{
+    MemIO io(2 * PAGE);
+    auto b = make(io, 2);
+    uint8_t v[4] {};
+    EXPECT_FALSE(b->read(2 * PAGE - 2, v, 4));
+    EXPECT_FALSE(b->write(2 * PAGE, v, 1));
+    EXPECT_TRUE(b->read(2 * PAGE - 4, v, 4));
+}
+
+TEST(MissionFileBackend, ShortLastPage)
+{
+    MemIO io(PAGE + 100);
+    io.bytes[PAGE + 99] = 5;
+    auto b = make(io, 2);
+    uint8_t v = 0;
+    ASSERT_TRUE(b->read(PAGE + 99, &v, 1));
+    EXPECT_EQ(5, v);
+    v = 6;
+    ASSERT_TRUE(b->write(PAGE + 99, &v, 1));
+    ASSERT_TRUE(b->flush());
+    EXPECT_EQ(6, io.bytes[PAGE + 99]);
+}
+
+TEST(MissionFileBackend, ServiceWritesThenSyncs)
+{
+    MemIO io(4 * PAGE);
+    auto b = make(io, 4);
+    const uint8_t v = 1;
+    ASSERT_TRUE(b->write(2 * PAGE, &v, 1));
+    ASSERT_TRUE(b->write(0, &v, 1));
+    // lowest page first, and not before the clean delay
+    b->service(500);
+    EXPECT_TRUE(io.writes.empty());
+    b->service(2000);
+    ASSERT_EQ(1u, io.writes.size());
+    EXPECT_EQ(0u, io.writes[0]);
+    b->service(2000);
+    ASSERT_EQ(2u, io.writes.size());
+    EXPECT_EQ(2u, io.writes[1]);
+    // the sync follows the write of the last dirty page
+    EXPECT_EQ(1u, io.syncs);
+    b->service(2000);
+    EXPECT_EQ(1u, io.syncs);
+}
+
+TEST(MissionFileBackend, ServiceBacksOffAfterFailure)
+{
+    MemIO io(2 * PAGE);
+    auto b = make(io, 2);
+    const uint8_t v = 1;
+    ASSERT_TRUE(b->write(0, &v, 1));
+    io.fail_writes = true;
+    b->service(2000);
+    EXPECT_EQ(1u, io.writes.size());
+    b->service(2500);
+    EXPECT_EQ(1u, io.writes.size());
+    io.fail_writes = false;
+    b->service(4500);
+    EXPECT_EQ(2u, io.writes.size());
+    EXPECT_FALSE(b->io_failed());
+}
+
+// a forward scan reads each page from the file once, and the background
+// step has the next page ready before the scan gets there
+TEST(MissionFileBackend, ReadAheadOnForwardScan)
+{
+    constexpr uint32_t pages = 8;
+    MemIO io(pages * PAGE);
+    auto b = make(io, 4);
+    uint8_t v;
+    uint32_t foreground_misses = 0;
+    for (uint32_t off = 0; off < pages * PAGE; off += 15) {
+        const uint32_t before = b->stats().misses;
+        ASSERT_TRUE(b->read(off, &v, 1));
+        foreground_misses += b->stats().misses - before;
+        // the IO thread runs between items
+        b->service(5000);
+    }
+    // only the first page is a miss for the reader
+    EXPECT_EQ(1u, foreground_misses);
+    EXPECT_EQ(pages, io.reads.size());
+    EXPECT_EQ(pages - 1, b->stats().readaheads);
+}
+
+TEST(MissionFileBackend, ReadAheadDoesNotEvictDirtyPage)
+{
+    MemIO io(4 * PAGE);
+    auto b = make(io, 2);
+    const uint8_t w = 4;
+    ASSERT_TRUE(b->write(0, &w, 1));        // page 0 dirty
+    uint8_t v;
+    ASSERT_TRUE(b->read(PAGE + 700, &v, 1)); // page 1, asks for page 2
+    b->service(0);                        // too early to write page 0
+    EXPECT_TRUE(io.writes.empty());
+    EXPECT_EQ(0u, b->stats().readaheads);
+    EXPECT_EQ(0, io.bytes[0]);
+    ASSERT_TRUE(b->read(0, &v, 1));
+    EXPECT_EQ(4, v);
+}
+
+// the container sits on the paged file and survives a reload
+TEST(MissionFileBackend, TailOnFile)
+{
+    MemIO io(8 * PAGE);
+    {
+        auto b = make(io, 2);
+        AP_Mission_Tail tail(*b);
+        tail.load(0);
+        const uint8_t d[] {1, 2};
+        ASSERT_TRUE(tail.set_supplement(3, 0x1234, d, sizeof(d), 100));
+        ASSERT_TRUE(b->flush());
+    }
+    auto b = make(io, 2);
+    AP_Mission_Tail tail(*b);
+    tail.load(0);
+    uint8_t data[AP_Mission_Tail::MAX_SUPPLEMENT_DATA];
+    uint8_t len = 0;
+    ASSERT_TRUE(tail.find_supplement(3, 0x1234, data, len));
+    EXPECT_EQ(2, len);
+    EXPECT_EQ(2, data[1]);
+}
+
+// random reads and writes through a small cache agree with a flat copy
+TEST(MissionFileBackend, RandomOperations)
+{
+    constexpr uint32_t size = 9 * PAGE + 300;
+    MemIO io(size);
+    std::vector<uint8_t> model(size, 0);
+    auto b = make(io, 3);
+    std::mt19937 rng(777);
+    for (int step = 0; step < 20000; step++) {
+        const uint32_t n = 1 + rng() % 40;
+        const uint32_t off = rng() % (size - n);
+        switch (rng() % 8) {
+        case 0:
+        case 1:
+        case 2: {
+            uint8_t data[40];
+            for (uint32_t i = 0; i < n; i++) { data[i] = rng(); }
+            ASSERT_TRUE(b->write(off, data, n));
+            memcpy(&model[off], data, n);
+            break;
+        }
+        case 3:
+            ASSERT_TRUE(b->flush());
+            break;
+        case 4:
+            b->service(100000 + step * 2000);
+            break;
+        default: {
+            uint8_t data[40];
+            ASSERT_TRUE(b->read(off, data, n));
+            ASSERT_EQ(0, memcmp(data, &model[off], n)) << "step " << step;
+            break;
+        }
+        }
+    }
+    ASSERT_TRUE(b->flush());
+    EXPECT_EQ(model, io.bytes);
+}
+
+// the file is only ever called from the service thread, while other
+// threads read and write through the cache
+TEST(MissionFileBackend, OnlyServiceThreadTouchesFile)
+{
+    constexpr uint32_t region_pages = 8;
+    constexpr int callers = 3;
+    constexpr uint32_t size = callers * region_pages * PAGE;
+    MemIO io(size);
+    std::unique_ptr<AP_Mission_FileBackend> b(new AP_Mission_FileBackend(io, size, 3, false, 5000));
+    ASSERT_TRUE(b->init());
+
+    std::atomic<bool> stop{false};
+    std::thread service([&]() {
+        uint32_t now = 100000;
+        while (!stop) {
+            b->service(now);
+            now += 2000;
+            std::this_thread::sleep_for(std::chrono::microseconds(300));
+        }
+    });
+
+    std::vector<std::vector<uint8_t>> model(callers, std::vector<uint8_t>(region_pages * PAGE, 0));
+    std::atomic<int> failures{0};
+    std::vector<std::thread> workers;
+    for (int t = 0; t < callers; t++) {
+        workers.emplace_back([&, t]() {
+            std::mt19937 rng(100 + t);
+            const uint32_t base = t * region_pages * PAGE;
+            for (int step = 0; step < 1500; step++) {
+                const uint32_t n = 1 + rng() % 30;
+                const uint32_t off = rng() % (region_pages * PAGE - n);
+                uint8_t data[30];
+                if (rng() % 3 == 0) {
+                    for (uint32_t i = 0; i < n; i++) { data[i] = rng(); }
+                    if (!b->write(base + off, data, n)) { failures++; continue; }
+                    memcpy(&model[t][off], data, n);
+                } else {
+                    if (!b->read(base + off, data, n)) { failures++; continue; }
+                    if (memcmp(data, &model[t][off], n) != 0) { failures++; }
+                }
+            }
+        });
+    }
+    for (auto &w : workers) { w.join(); }
+    EXPECT_EQ(0, failures.load());
+    EXPECT_TRUE(b->flush());
+    stop = true;
+    service.join();
+
+    // exactly one thread, and not any of the callers, made file calls
+    EXPECT_EQ(1u, io.threads.size());
+    EXPECT_EQ(0u, io.threads.count(std::this_thread::get_id()));
+    for (int t = 0; t < callers; t++) {
+        EXPECT_EQ(0, memcmp(&io.bytes[t * region_pages * PAGE], model[t].data(), model[t].size()));
+    }
+    EXPECT_EQ(0u, b->stats().timeouts);
+}
+
+// a caller does not wait on a stalled file for longer than its timeout
+TEST(MissionFileBackend, CallerWaitIsBounded)
+{
+    MemIO io(4 * PAGE);
+    io.bytes[7] = 9;
+    io.delay_ms = 600;
+    std::unique_ptr<AP_Mission_FileBackend> b(new AP_Mission_FileBackend(io, io.bytes.size(), 2, false, 40));
+    ASSERT_TRUE(b->init());
+
+    std::atomic<bool> stop{false};
+    std::thread service([&]() {
+        while (!stop) {
+            b->service(100000);
+            std::this_thread::sleep_for(std::chrono::microseconds(300));
+        }
+    });
+
+    uint8_t v = 0;
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_FALSE(b->read(7, &v, 1));
+    const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+    EXPECT_LT(waited, 400);
+    EXPECT_EQ(1u, b->stats().timeouts);
+
+    // the page was still requested, so a later read finds it
+    io.delay_ms = 0;
+    bool ok = false;
+    for (int i = 0; i < 100 && !ok; i++) {
+        ok = b->read(7, &v, 1);
+        if (!ok) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); }
+    }
+    EXPECT_TRUE(ok);
+    EXPECT_EQ(9, v);
+    stop = true;
+    service.join();
+}
+
+AP_GTEST_MAIN()
