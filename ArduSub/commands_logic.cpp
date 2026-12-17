@@ -72,7 +72,7 @@ bool Sub::start_command(const AP_Mission::Mission_Command& cmd)
         break;
 
     case MAV_CMD_CONDITION_DISTANCE:             // 114
-        do_within_distance(cmd);
+        // The distance threshold is read directly from the active command.
         break;
 
     case MAV_CMD_CONDITION_YAW:             // 115
@@ -185,7 +185,7 @@ bool Sub::verify_command(const AP_Mission::Mission_Command& cmd)
         return verify_wait_delay();
 
     case MAV_CMD_CONDITION_DISTANCE:
-        return verify_within_distance();
+        return wp_nav.get_wp_distance_to_destination_m() < cmd.content.distance.meters;
 
     case MAV_CMD_CONDITION_YAW:
         return verify_yaw();
@@ -535,11 +535,6 @@ void Sub::do_wait_delay(const AP_Mission::Mission_Command& cmd)
     condition_value = cmd.content.delay.seconds * 1000;     // convert seconds to milliseconds
 }
 
-void Sub::do_within_distance(const AP_Mission::Mission_Command& cmd)
-{
-    condition_value  = cmd.content.distance.meters;
-}
-
 void Sub::do_yaw(const AP_Mission::Mission_Command& cmd)
 {
     sub.mode_auto.set_auto_yaw_look_at_heading(
@@ -557,15 +552,6 @@ void Sub::do_yaw(const AP_Mission::Mission_Command& cmd)
 bool Sub::verify_wait_delay()
 {
     if (AP_HAL::millis() - condition_start > (uint32_t)MAX(condition_value, 0)) {
-        condition_value = 0;
-        return true;
-    }
-    return false;
-}
-
-bool Sub::verify_within_distance()
-{
-    if (wp_nav.get_wp_distance_to_destination_cm() < (uint32_t)MAX(condition_value,0)) {
         condition_value = 0;
         return true;
     }

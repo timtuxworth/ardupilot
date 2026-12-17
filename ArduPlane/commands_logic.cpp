@@ -136,7 +136,7 @@ bool Plane::start_command(const AP_Mission::Mission_Command& cmd)
         break;
 
     case MAV_CMD_CONDITION_DISTANCE:
-        do_within_distance(cmd);
+        // The distance threshold is read directly from the active command.
         break;
 
     // Do commands
@@ -337,7 +337,7 @@ bool Plane::verify_command(const AP_Mission::Mission_Command& cmd)        // Ret
         return verify_wait_delay();
 
     case MAV_CMD_CONDITION_DISTANCE:
-        return verify_within_distance();
+        return auto_state.wp_distance < cmd.content.distance.meters;
 
 #if AP_EXTERNAL_BINDING_ENABLED
     case MAV_CMD_NAV_SCRIPT_TIME:
@@ -958,11 +958,6 @@ void Plane::do_wait_delay(const AP_Mission::Mission_Command& cmd)
     condition_value  = cmd.content.delay.seconds * 1000;    // convert seconds to milliseconds
 }
 
-void Plane::do_within_distance(const AP_Mission::Mission_Command& cmd)
-{
-    condition_value  = cmd.content.distance.meters;
-}
-
 /********************************************************************************/
 // Verify Condition (May) commands
 /********************************************************************************/
@@ -971,15 +966,6 @@ bool Plane::verify_wait_delay()
 {
     if ((unsigned)(millis() - condition_start) > (unsigned)condition_value) {
         condition_value         = 0;
-        return true;
-    }
-    return false;
-}
-
-bool Plane::verify_within_distance()
-{
-    if (auto_state.wp_distance < MAX(condition_value,0)) {
-        condition_value = 0;
         return true;
     }
     return false;
