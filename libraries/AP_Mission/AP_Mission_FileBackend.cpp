@@ -26,7 +26,7 @@ AP_Mission_FileBackend::AP_Mission_FileBackend(AP_Mission_PageIO &io, uint32_t s
     _write_gen(0),
     _durable_gen(0),
     _fail_count(0),
-    _last_clean_ms(0),
+    _last_write_ms(0),
     _last_fail_ms(0),
     _last_wanted(NO_PAGE),
     _now_ms(0)
@@ -160,6 +160,7 @@ bool AP_Mission_FileBackend::access(uint32_t number, uint32_t in_page, uint32_t 
                     p->dirty = true;
                     p->version++;
                     _write_gen++;
+                    _last_write_ms = _now_ms;
                     _needs_sync = true;
                 } else {
                     memcpy(dst, &p->data[in_page], chunk);
@@ -441,7 +442,7 @@ bool AP_Mission_FileBackend::write_out_lowest(uint32_t now_ms, bool force)
 {
     Page *lowest = nullptr;
     bool failed;
-    uint32_t last_clean_ms;
+    uint32_t last_write_ms;
     uint32_t last_fail_ms;
     {
         WITH_SEMAPHORE(_sem);
@@ -452,13 +453,13 @@ bool AP_Mission_FileBackend::write_out_lowest(uint32_t now_ms, bool force)
             }
         }
         failed = _io_failed;
-        last_clean_ms = _last_clean_ms;
+        last_write_ms = _last_write_ms;
         last_fail_ms = _last_fail_ms;
     }
     if (lowest == nullptr) {
         return false;
     }
-    if (!force && (now_ms - last_clean_ms < 1000U || (failed && now_ms - last_fail_ms < 2000U))) {
+    if (!force && (now_ms - last_write_ms < AP_MISSION_WRITEBACK_IDLE_MS || (failed && now_ms - last_fail_ms < 2000U))) {
         return false;
     }
     return write_out(*lowest);
@@ -486,9 +487,6 @@ void AP_Mission_FileBackend::service(uint32_t now_ms)
     }
     while (write_out_lowest(now_ms, force)) {
         worked = true;
-        if (!force) {
-            break;
-        }
     }
 
     bool need_sync;
@@ -510,7 +508,6 @@ void AP_Mission_FileBackend::service(uint32_t now_ms)
         if (_io.sync()) {
             WITH_SEMAPHORE(_sem);
             _durable_gen = sync_gen;
-            _last_clean_ms = now_ms;
             _io_failed = false;
         } else {
             WITH_SEMAPHORE(_sem);

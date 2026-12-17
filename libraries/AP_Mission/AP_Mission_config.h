@@ -14,6 +14,12 @@
 #define AP_MISSION_PAGED_SERVICE_INLINE (CONFIG_HAL_BOARD == HAL_BOARD_SITL)
 #endif
 
+// dirty pages are written once nothing has written to the file for this
+// long, so an edit is on the card soon after the last one
+#ifndef AP_MISSION_WRITEBACK_IDLE_MS
+#define AP_MISSION_WRITEBACK_IDLE_MS 100
+#endif
+
 #ifndef AP_MISSION_PAGED_MIN_KB
 #define AP_MISSION_PAGED_MIN_KB 64
 #endif
