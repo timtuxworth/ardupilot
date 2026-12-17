@@ -448,6 +448,10 @@ public:
         bool operator !=(const Mission_Command &b) const { return !operator==(b); }
 
 #if AP_MISSION_EXTENSIONS_ENABLED
+        // Original MAVLink z bits for download only. Positive zero is
+        // always representable and therefore means no altitude entry.
+        uint32_t altitude_bits;
+        uint32_t wire_altitude_bits() const;
         bool has_extension;
         AP_Mission_Storage::Extension extension;
 #endif

@@ -19,6 +19,10 @@
   the record it was written for is unchanged. If older firmware edits an
   item, only that item loses its entry.
 
+  A wire altitude follows any parameter entries with the high bit set.
+  Its ALT1 tag and complemented checksum distinguish it from block 1
+  even when there are no parameter entries. Older readers skip it.
+
   Entry slot 0 is next to the trailer, and higher slots are at lower
   addresses, in increasing (item, block) order. Lookup is a binary
   search. The table is changed one slot at a time, with the entry count
@@ -78,7 +82,7 @@ public:
     // find the entry for an item. record is the item's current record.
     // blocks is how many consecutive valid blocks were found; data has
     // room for MAX_BLOCKS * BLOCK_BYTES
-    Result find(uint16_t item, const uint8_t *record, uint8_t *data, uint8_t &blocks) const;
+    Result find(uint16_t item, const uint8_t *record, uint8_t *data, uint8_t &blocks, uint32_t *altitude_bits = nullptr) const;
 
     // true if setting blocks entries for item (0 removes it) leaves room
     // for the records, which end at records_end. False on a failed read
@@ -86,7 +90,7 @@ public:
 
     // set the entry for an item, replacing any it has. record is the
     // record as it is now stored. Nothing is changed if it does not fit
-    bool set(uint16_t item, const uint8_t *record, const uint8_t *data, uint8_t blocks, uint32_t records_end);
+    bool set(uint16_t item, const uint8_t *record, const uint8_t *data, uint8_t blocks, uint32_t records_end, uint32_t altitude_bits = 0);
 
     // remove the entry of an item, if it has one
     bool remove(uint16_t item);
@@ -96,6 +100,7 @@ public:
 
     // the bytes of an entry and a trailer, for building a whole table
     static void pack_entry(uint8_t *out, uint16_t item, uint8_t block, const uint8_t *record, const uint8_t *data);
+    static void pack_altitude(uint8_t *out, uint16_t item, const uint8_t *record, uint32_t altitude_bits);
     static void pack_trailer(uint8_t *out, uint16_t entries);
 
 private:
@@ -127,6 +132,8 @@ private:
 
     static uint16_t entry_check(const uint8_t *record, uint16_t item_block, const uint8_t *payload);
     static Entry make_entry(uint16_t item, uint8_t block, const uint8_t *record, const uint8_t *data);
+
+    static Entry make_altitude(uint16_t item, const uint8_t *record, uint32_t altitude_bits);
 
     // first slot whose key is not below key
     bool lower_bound(uint16_t key, uint16_t &slot) const;

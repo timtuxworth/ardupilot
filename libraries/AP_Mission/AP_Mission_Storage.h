@@ -80,6 +80,7 @@ public:
         Record record;
         Extension value;
         bool precise;
+        uint32_t altitude_bits;
     };
     bool commit(const Item *items, uint16_t count, AP_Int16 &total);
     bool recover(AP_Int16 &total);
@@ -91,8 +92,8 @@ public:
     }
 #endif
     void load_extensions(uint16_t count);
-    bool read_extension(uint16_t index, const Record &record, Extension &extension, bool &found) const;
-    bool store(uint16_t index, const Record &record, uint16_t count, const Extension *extension);
+    bool read_extension(uint16_t index, const Record &record, Extension &extension, bool &found, uint32_t &altitude_bits) const;
+    bool store(uint16_t index, const Record &record, uint16_t count, const Extension *extension, uint32_t altitude_bits);
     void truncate(uint16_t count);
 
 private:
