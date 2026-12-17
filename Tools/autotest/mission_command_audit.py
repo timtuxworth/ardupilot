@@ -45,7 +45,11 @@ VECTORS = {
     2501: (1, 2), 196: (1, 0, 0, 0, -15, 20, 23.375),
 }
 EXTRA = {
-    16: [(0, 0, 0, math.nan), (0, 255, 255, 0), (0, 0, 0, -0.0), (0, 0, 0, 0, *LOCATION[:2], -1.125)],
+    16: [(0, 0, 0, math.nan), (0, 255, 255, 0), (0, 0, 0, -0.0), (0, 0, 0, 0, *LOCATION[:2], -1.125),
+         (1.75, 301.25, -37.5, 123.25, *LOCATION[:2], -1.125)],
+    4501: [(0, 1, 0, 0, *LOCATION[:2], 0.005)],
+    205: [(1, 2, 3, 4.25, -353629381, 1491650857, 4)],
+    206: [(3.25, -1, 1, math.nan)],
     17: [(0, 0, 50, math.nan)], 18: [(0.5, 0, -100), (2, 0, 1000), (256, 0, 10)],
     19: [(3, 0, -1)], 21: [(0, 0, 0, math.nan), (0, 0, 0, -45.5)],
     22: [(0, 0, 0, math.nan)], 36: [(90, math.nan, math.nan, math.nan)],
@@ -148,7 +152,7 @@ def test(binary, directory, model, instance):
                 raise RuntimeError('Expected 32 KiB SD file')
             row['base'] = data[19:34].hex()
             magic, blocks = struct.unpack_from('<4sH', data, len(data) - 8)
-            if magic == b'MTB1' and blocks not in (1, 2):
+            if magic == b'MTB1' and blocks not in (1, 2, 3):
                 raise RuntimeError('Invalid extension table')
             row['extra'] = blocks * 12 if magic == b'MTB1' else 0
             accepted.append((item, actual, row['extra']))
@@ -191,6 +195,8 @@ def main():
         writer.writeheader()
         writer.writerows(rows)
     print('ACKs', Counter(row['ack'] for row in rows), 'changed', sum(bool(row['changes']) for row in rows))
+    if any(row['changes'] for row in rows):
+        raise RuntimeError('Accepted command changed on download, see %s' % args.output)
     if args.expect and args.expect.read_text() != args.output.read_text():
         raise RuntimeError('Results differ from reference CSV')
 
