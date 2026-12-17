@@ -377,7 +377,7 @@ void Sub::do_nav_delay(const AP_Mission::Mission_Command& cmd)
 // do_guided_limits - pass guided limits to guided controller
 void Sub::do_guided_limits(const AP_Mission::Mission_Command& cmd)
 {
-    mode_guided.guided_limit_set(cmd.p1 * 1000, // convert seconds to ms
+    mode_guided.guided_limit_set(cmd.guided_timeout_ms(),
                      cmd.content.guided_limits.alt_min * 100.0f,    // convert meters to cm
                      cmd.content.guided_limits.alt_max * 100.0f,    // convert meters to cm
                      cmd.content.guided_limits.horiz_max * 100.0f); // convert meters to cm

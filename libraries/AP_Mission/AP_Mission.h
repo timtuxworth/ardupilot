@@ -470,15 +470,32 @@ public:
             return HIGHBYTE(p1);
         }
 
-        // Single scalar codecs store a magnitude in p1 and keep direction
-        // in the legacy location flags.
-        float precise_p1() const {
+        // A one-value extension stores the wire value (or magnitude for
+        // signed location commands) in its first float, regardless of slot.
+        float precise_scalar(float legacy) const {
 #if AP_MISSION_EXTENSIONS_ENABLED
             if (has_extension) {
                 return extension.param1;
             }
 #endif
-            return p1;
+            return legacy;
+        }
+
+        float precise_p1() const {
+            return precise_scalar(p1);
+        }
+
+        uint32_t guided_timeout_ms() const {
+#if AP_MISSION_EXTENSIONS_ENABLED
+            if (has_extension) {
+                return uint32_t(ceilf(extension.param1 * 1000.0f));
+            }
+#endif
+            return uint32_t(p1) * 1000U;
+        }
+
+        float payload_descent_m() const {
+            return precise_scalar(p1 * 0.01f);
         }
 
         // Access the four floating-point MAVLink parameters without
@@ -1094,7 +1111,12 @@ private:
 
     // internal variables
     bool                    _force_resume;  // when set true it forces mission to resume irrespective of MIS_RESTART param.
-    uint16_t                _repeat_dist; // Distance to repeat on mission resume (m), can be set with MAV_CMD_DO_SET_RESUME_REPEAT_DIST
+    // Distance to repeat on mission resume (m)
+#if AP_MISSION_EXTENSIONS_ENABLED
+    float _repeat_dist;
+#else
+    uint16_t _repeat_dist;
+#endif
     struct Mission_Command  _nav_cmd;   // current "navigation" command.  It's position in the command list is held in _nav_cmd.index
     struct Mission_Command  _do_cmd;    // current "do" command.  It's position in the command list is held in _do_cmd.index
     struct Mission_Command  _resume_cmd;  // virtual wp command that is used to resume mission if the mission needs to be rewound on resume.
