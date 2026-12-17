@@ -3,7 +3,10 @@
 #if AP_MISSION_ENABLED
 #include "AP_Mission.h"
 #if AP_MISSION_PAGED_STORAGE
-#include <AP_Filesystem/AP_Filesystem.h>
+#include "AP_Mission_FilePageIO.h"
+#include <GCS_MAVLink/GCS.h>
+
+extern const AP_HAL::HAL &hal;
 #endif
 
 void AP_Mission_Storage::Record::pack(uint16_t command, uint16_t param, const uint8_t *content)
@@ -57,72 +60,30 @@ bool AP_Mission_Storage::Record::unpack_location16(uint16_t &param, uint8_t *loc
 
 bool AP_Mission_Storage::read(uint32_t index, Record &record) const
 {
-#if AP_MISSION_PAGED_STORAGE
-    if (fd >= 0) {
-        if (index >= file_capacity) {
-            return false;
-        }
-        const uint32_t start = index - index % PAGE_ITEMS;
-        if (first != start) {
-            first = UINT32_MAX;
-            const int32_t offset = 4U + start * sizeof(Record);
-            const int32_t len = MIN(PAGE_ITEMS, file_capacity - start) * sizeof(Record);
-            if (AP::FS().lseek(fd, offset, SEEK_SET) != offset ||
-                AP::FS().read(fd, page, len) != len) {
-                return false;
-            }
-            first = start;
-        }
-        record = page[index - first];
-        return true;
-    }
-#endif
-    return index < capacity() && storage.read_block(&record, 4U + index * sizeof(record), sizeof(record));
+    return index < capacity() && be->read(4U + index * sizeof(record), &record, sizeof(record));
 }
 
 bool AP_Mission_Storage::write(uint32_t index, const Record &record)
 {
-#if AP_MISSION_PAGED_STORAGE
-    if (fd >= 0) {
-        if (index >= file_capacity) {
-            return false;
-        }
-        const int32_t offset = 4U + index * sizeof(Record);
-        if (AP::FS().lseek(fd, offset, SEEK_SET) != offset ||
-            AP::FS().write(fd, &record, sizeof(record)) != sizeof(record)) {
-            first = UINT32_MAX;
-            return false;
-        }
-        if (index >= first && index - first < PAGE_ITEMS) {
-            page[index - first] = record;
-        }
-        return true;
-    }
-#endif
-    return index < capacity() && storage.write_block(4U + index * sizeof(record), &record, sizeof(record));
+    return index < capacity() && be->write(4U + index * sizeof(record), &record, sizeof(record));
 }
 
 bool AP_Mission_Storage::read_version(uint32_t &version) const
 {
-#if AP_MISSION_PAGED_STORAGE
-    if (fd >= 0) {
-        return AP::FS().lseek(fd, 0, SEEK_SET) == 0 &&
-               AP::FS().read(fd, &version, sizeof(version)) == sizeof(version);
-    }
-#endif
-    return storage.read_block(&version, 0, sizeof(version));
+    return be->read(0, &version, sizeof(version));
 }
 
 bool AP_Mission_Storage::set_version(uint32_t version)
 {
+    if (!be->write(0, &version, sizeof(version))) {
+        return false;
+    }
 #if AP_MISSION_PAGED_STORAGE
-    if (fd >= 0) {
-        return AP::FS().lseek(fd, 0, SEEK_SET) == 0 &&
-               AP::FS().write(fd, &version, sizeof(version)) == sizeof(version) &&
-               AP::FS().fsync(fd) == 0;
+    if (paged != nullptr) {
+        return be->flush();
     }
 #endif
-    return storage.write_block(0, &version, sizeof(version));
+    return true;
 }
 
 #if AP_SDCARD_STORAGE_ENABLED
@@ -140,21 +101,27 @@ bool AP_Mission_Storage::attach_file(const char *path, uint16_t kb, uint16_t cou
     if (kb > 480) {
         return false;
     }
+    auto *io = NEW_NOTHROW AP_Mission_FilePageIO;
+    if (io == nullptr) {
+        return false;
+    }
     // A missing file cannot be rebuilt from the internal area if the
     // saved count exceeds its capacity. Avoid creating an empty substitute.
-    const int flags = count > capacity() ? O_RDWR : O_CREAT | O_RDWR;
-    const int file = AP::FS().open(path, flags);
-    if (file < 0) {
-        return false;
-    }
     const uint32_t size = uint32_t(kb) * 1024U;
-    if (!prepare_file(file, size, count)) {
-        AP::FS().close(file);
+    if (!io->open(path, count <= capacity()) || !prepare_file(*io, size, count)) {
+        delete io;
         return false;
     }
-    file_size = size;
-    file_capacity = (size - 4U) / sizeof(Record);
-    fd = file;
+    auto *file = NEW_NOTHROW AP_Mission_FileBackend(*io, size, AP_MISSION_CACHE_PAGES, AP_MISSION_PAGED_SERVICE_INLINE);
+    if (file == nullptr || !file->init()) {
+        delete file;
+        delete io;
+        return false;
+    }
+    page_io = io;
+    paged = file;
+    be = file;
+    hal.scheduler->register_io_process(FUNCTOR_BIND_MEMBER(&AP_Mission_Storage::io_service, void));
     return true;
 #else
     return false;
@@ -163,10 +130,9 @@ bool AP_Mission_Storage::attach_file(const char *path, uint16_t kb, uint16_t cou
 #endif
 
 #if AP_MISSION_PAGED_STORAGE
-bool AP_Mission_Storage::prepare_file(int file, uint32_t size, uint16_t count)
+bool AP_Mission_Storage::prepare_file(AP_Mission_FilePageIO &io, uint32_t size, uint16_t count)
 {
-    auto &fs = AP::FS();
-    const int32_t length = fs.lseek(file, 0, SEEK_END);
+    const int32_t length = io.length();
     const uint32_t required = 4U + uint32_t(count) * sizeof(Record);
     if (length < 0 || required > size) {
         return false;
@@ -174,8 +140,7 @@ bool AP_Mission_Storage::prepare_file(int file, uint32_t size, uint16_t count)
     // Never fill in missing commands with zeroes after a truncated write.
     if (length > 0) {
         uint32_t version;
-        if (uint32_t(length) < required || fs.lseek(file, 0, SEEK_SET) != 0 ||
-            fs.read(file, &version, sizeof(version)) != sizeof(version) ||
+        if (uint32_t(length) < required || !io.read(0, &version, sizeof(version)) ||
             (version != AP_MISSION_EEPROM_VERSION
 #if AP_MISSION_ATOMIC_UPLOAD
              && !committed(version) && !pending(version)
@@ -189,24 +154,36 @@ bool AP_Mission_Storage::prepare_file(int file, uint32_t size, uint16_t count)
     if (uint32_t(length) >= size) {
         return true;
     }
-    if (fs.lseek(file, length, SEEK_SET) != length) {
-        return false;
-    }
-    // Match attach_file's initial internal copy, reusing the cache as scratch.
-    for (uint32_t pos = length; pos < size; ) {
-        const uint32_t n = MIN(uint32_t(sizeof(page)), size - pos);
-        memset(page, 0, sizeof(page));
-        if (length == 0 && pos < storage.size() &&
-            !storage.read_block(page, pos, MIN(n, storage.size() - pos))) {
-            return false;
-        }
-        if (fs.write(file, page, n) != int32_t(n)) {
-            return false;
-        }
-        pos += n;
-    }
-    return fs.fsync(file) == 0;
+    // a new file starts with the internal area, as attach_file does for small files
+    return io.extend(size, length == 0 ? &internal : nullptr);
 }
-#endif
+
+// IO thread: write back changes and report cache statistics once a burst of
+// activity has finished
+void AP_Mission_Storage::io_service()
+{
+    if (paged == nullptr) {
+        return;
+    }
+    const uint32_t now_ms = AP_HAL::millis();
+    paged->service(now_ms);
+
+    if (paged->io_failed() != failed_reported) {
+        failed_reported = paged->io_failed();
+        GCS_SEND_TEXT(MAV_SEVERITY_ERROR, "Mission storage %s", failed_reported ? "failed" : "OK");
+    }
+
+    const auto &st = paged->stats();
+    if (st.misses != reported_misses) {
+        reported_misses = st.misses;
+        last_change_ms = now_ms;
+    } else if (last_change_ms != 0 && now_ms - last_change_ms > 2000U) {
+        last_change_ms = 0;
+        GCS_SEND_TEXT(MAV_SEVERITY_INFO, "MsnPg h%u m%u ra%u to%u max%uus avg%uus",
+                      unsigned(st.hits), unsigned(st.misses), unsigned(st.readaheads), unsigned(st.timeouts),
+                      unsigned(st.max_wait_us), unsigned(st.misses != 0 ? st.total_wait_us / st.misses : 0));
+    }
+}
+#endif // AP_MISSION_PAGED_STORAGE
 
 #endif // AP_MISSION_ENABLED

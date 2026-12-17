@@ -94,13 +94,7 @@ bool AP_Mission::commit_upload()
 
 bool AP_Mission_Storage::sync()
 {
-#if AP_MISSION_PAGED_STORAGE
-    if (fd >= 0) {
-        first = UINT32_MAX;
-        return AP::FS().fsync(fd) == 0;
-    }
-#endif
-    return storage.sync();
+    return be->flush();
 }
 
 uint32_t AP_Mission_Storage::Journal::checksum(const uint8_t *data) const
