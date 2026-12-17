@@ -147,17 +147,17 @@ def test(binary, directory, model, instance):
             if len(data) != 32768:
                 raise RuntimeError('Expected 32 KiB SD file')
             row['base'] = data[19:34].hex()
-            magic, version, count, blocks = struct.unpack_from('<4sHHH', data, len(data) - 18)
-            if magic == b'LTR1' and (count != 2 or blocks not in (1, 2)):
-                raise RuntimeError('Invalid extension footer')
-            row['extra'] = blocks * 10 if magic == b'LTR1' else 0
+            magic, blocks = struct.unpack_from('<4sH', data, len(data) - 8)
+            if magic == b'MTB1' and blocks not in (1, 2):
+                raise RuntimeError('Invalid extension table')
+            row['extra'] = blocks * 12 if magic == b'MTB1' else 0
             accepted.append((item, actual, row['extra']))
         ack = upload(link, [item for item, _, _ in accepted])
         if ack != M.MAV_MISSION_ACCEPTED:
             raise RuntimeError('Mixed upload failed: %s' % ack)
     data = (Path(directory) / 'mission.stg').read_bytes()
-    magic, version, count, blocks = struct.unpack_from('<4sHHH', data, len(data) - 18)
-    if magic != b'LTR1' or count != len(accepted) + 1 or blocks * 10 != sum(a[2] for a in accepted):
+    magic, blocks = struct.unpack_from('<4sH', data, len(data) - 8)
+    if magic != b'MTB1' or blocks * 12 != sum(a[2] for a in accepted):
         raise RuntimeError('Mixed extension overhead differs from single-item uploads')
     with launch() as link:
         # Sub emits a standby heartbeat while still initialising sensors.

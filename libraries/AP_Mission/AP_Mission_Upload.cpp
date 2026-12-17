@@ -40,7 +40,7 @@ bool AP_Mission::begin_upload(uint16_t count, bool partial)
     upload_size = partial ? count : 0;
     for (uint16_t i = 1; i < upload_size; i++) {
         auto &item = upload[i];
-        if (!_storage.read(i, item.record) || !_storage.read_extension(i, item.value, item.precise)) {
+        if (!_storage.read(i, item.record) || !_storage.read_extension(i, item.record, item.value, item.precise)) {
             cancel_upload();
             return false;
         }
@@ -220,16 +220,13 @@ bool AP_Mission_Storage::recover(AP_Int16 &total)
 
 bool AP_Mission_Storage::commit(const Item *items, uint16_t count, AP_Int16 &total)
 {
-    uint16_t overlay_version = 2;
     Journal header {count, 0, size_bytes(), 0, 0, 0};
     for (uint16_t i = 1; i < count; i++) {
         if (items[i].precise) {
             if (!items[i].value.valid(items[i].record.id(), EXTENSION_VERSION)) {
                 return false;
             }
-            const uint8_t blocks = Extension::blocks(items[i].record.id());
-            overlay_version = MAX(overlay_version, Extension::version_for(items[i].record.id()));
-            header.extensions += blocks;
+            header.extensions += Extension::blocks(items[i].record.id());
         }
     }
     if (FIRST_CMD + header.length() > header.size) {
@@ -239,35 +236,29 @@ bool AP_Mission_Storage::commit(const Item *items, uint16_t count, AP_Int16 &tot
     if (!data) {
         return false;
     }
-    uint32_t cursor = 0;
-    uint32_t crc = 0;
+    uint32_t slot_count = 0;
     for (uint16_t i = 1; i < count; i++) {
         memcpy(data + (i - 1U) * sizeof(Record), &items[i].record, sizeof(Record));
         const uint8_t blocks = items[i].precise ? Extension::blocks(items[i].record.id()) : 0;
         for (uint8_t block = 0; block < blocks; block++) {
-            Entry entry;
-            entry.pack(i, items[i].value, block);
-            cursor += sizeof(entry);
-            memcpy(data + header.length() - cursor - sizeof(Footer), &entry, sizeof(entry));
-            crc = crc_crc32(crc, reinterpret_cast<const uint8_t *>(&entry), sizeof(entry));
+            const uint32_t offset = header.length() - AP_Mission_Table::TRAILER_SIZE -
+                                    (slot_count + 1U) * AP_Mission_Table::ENTRY_SIZE;
+            AP_Mission_Table::pack_entry(data + offset, i, block, items[i].record.bytes,
+                                         reinterpret_cast<const uint8_t *>(&items[i].value) + block * AP_Mission_Table::BLOCK_BYTES);
+            slot_count++;
         }
     }
     if (header.back()) {
-        Footer footer {};
+        // With no entries this clears any trailer an earlier mission left
+        uint8_t *trailer = data + header.length() - AP_Mission_Table::TRAILER_SIZE;
+        memset(trailer, 0, AP_Mission_Table::TRAILER_SIZE);
         if (header.extensions) {
-            footer.magic = EXTENSION_MAGIC;
-            footer.version = overlay_version;
-            footer.items = count;
-            footer.entries = header.extensions;
-            footer.mission_crc = crc_crc32(crc_crc32(0, data, header.front()),
-                                          reinterpret_cast<const uint8_t *>(&count), sizeof(count));
-            footer.crc = crc_crc32(crc, reinterpret_cast<const uint8_t *>(&footer), offsetof(Footer, crc));
+            AP_Mission_Table::pack_trailer(trailer, header.extensions);
         }
-        memcpy(data + header.length() - sizeof(footer), &footer, sizeof(footer));
     }
     // Keep the journal outside both generations, including both overlays.
     const uint32_t old_end = 4U + uint32_t(total.get()) * sizeof(Record);
-    const uint32_t old_tail = entries ? sizeof(Footer) + entries * sizeof(Entry) : 0;
+    const uint32_t old_tail = table.reserved_bytes();
     const uint32_t slot = (MAX(old_end, FIRST_CMD + header.front()) + ALIGNMENT - 1) / ALIGNMENT;
     const uint32_t end = header.size - MAX(old_tail, header.back());
     const uint32_t cost = slot * ALIGNMENT + sizeof(header) + header.back();

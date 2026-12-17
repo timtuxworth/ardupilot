@@ -106,11 +106,13 @@ def exercise(old, new, sd_kb, instance):
         edited[1] = (16, 0, 0, 0, 0, LOC[0] + 1, *LOC[1:])
         with boot(old, directory) as link:
             upload(link, edited)
+        # Only the edited item loses its precision.
+        kept = [PRECISE[0], edited[1], *PRECISE[2:]]
         with boot(new, directory) as link:
-            check(link, edited)
+            check(link, kept)
             upload(link, [HOME, (4501, 1, 0, 0, 0, *LOC)], expected=M.MAV_MISSION_INVALID_PARAM1)
             upload(link, [HOME, (4501, 0, 0.5, 0, 0, *LOC)], expected=M.MAV_MISSION_INVALID_PARAM2)
-            check(link, edited)
+            check(link, kept)
         gated = [*PRECISE, GATE]
         # The internal barrier follows the compatibility-byte change,
         # before clearing the pending marker. SD also persists MIS_TOTAL.
@@ -131,14 +133,14 @@ def exercise(old, new, sd_kb, instance):
         with boot(new, directory) as link:
             check(link, [])
         if not sd_kb:
-            # No extension footer fits alongside all 655 legacy records.
+            # No extension table fits alongside all 655 legacy records.
             full = [HOME] + [LEGACY[1 + i % (len(LEGACY) - 1)] for i in range(654)]
             with boot(new, directory) as link:
                 upload(link, full)
                 check(link, full)
             with boot(old, directory) as link:
                 check(link, full)
-    print("Precision, whole-mission invalidation and gate downgrade checks passed")
+    print("Precision, per-item invalidation and gate downgrade checks passed")
 
 
 if __name__ == "__main__":

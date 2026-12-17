@@ -116,23 +116,19 @@ def exercise(old, new, sd_kb, previous=None):
             upload(link, 1, -370)
         with boot(new, directory) as link:
             check(link, 1.5, -375.5)
+        # Old firmware changing another item leaves this item's precision.
         with boot(old, directory) as link:
             upload(link, 1, -370, 100)
         with boot(new, directory) as link:
-            check(link, 1, -370, 100)
-        # Once the edit has been observed, undoing it on old firmware
-        # must not revive the earlier precision.
-        with boot(old, directory) as link:
-            upload(link, 1, -370)
-        with boot(new, directory) as link:
-            check(link, 1, -370)
+            check(link, 1.5, -375.5, 100)
             upload(link, 2.75, 1005)
         if sd_kb:
             path = Path(directory) / "mission.stg"
             data = bytearray(path.read_bytes())
-            if data[-18:-14] != b"LTR1":
-                raise RuntimeError("Missing extension footer")
-            data[-23] ^= 1
+            if data[-8:-4] != b"MTB1":
+                raise RuntimeError("Missing extension table")
+            # damage the entry of item 2 only
+            data[-11] ^= 1
             path.write_bytes(data)
             with boot(new, directory) as link:
                 check(link, 2, 1000)
@@ -147,7 +143,7 @@ def exercise(old, new, sd_kb, previous=None):
         with boot(old, directory) as link:
             upload(link, 8, -1, 100, command=timed)
         with boot(new, directory) as link:
-            check(link, 8, -1, 100, command=timed)
+            check(link, 8.75, -210.5, 100, command=timed)
 
 
 def main():

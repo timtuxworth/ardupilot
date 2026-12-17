@@ -127,7 +127,7 @@ def interruption(binary, directory):
 
 def torn_writes(binary, directory, sd_kb, legacy):
     # Reconstruct durable prefixes of a replacement at the actual record,
-    # extension and footer boundaries. Simulate loss of the remaining bytes.
+    # extension and trailer boundaries. Simulate loss of the remaining bytes.
     path = Path(directory) / ("mission.stg" if sd_kb else "eeprom.bin")
     before = [HOME, (TIME, 8.75, -210.5), (TURNS, 2.5, 375.5)]
     after = [HOME, (TIME, 260.25, -110.5), before[2]]
@@ -140,7 +140,7 @@ def torn_writes(binary, directory, sd_kb, legacy):
         transfer(link, after[1:2], start=1)
     new = path.read_bytes()
     start = base + 4 + 15
-    if old[end-18:end-14] != b"LTR1" or old[start] != TIME or old[start+1] != 8 or new[start+1] != 4:
+    if old[end-8:end-4] != b"MTB1" or old[start] != TIME or old[start+1] != 8 or new[start+1] != 4:
         raise RuntimeError("Unexpected SITL storage layout")
     # The successful write left its actual redo bytes in the unused gap
     # or sidecar. Reconstruct cuts before and after the one-byte marker.
@@ -177,8 +177,8 @@ def torn_writes(binary, directory, sd_kb, legacy):
         params.write_bytes(saved)
         image[start:start+2] = old[start:start+2]
         print("Passed downgrade with pending marker", flush=True)
-    for offset, size in [(start, 0), (start, 2), (start, 15), (end-28, 7),
-                         (end-28, 10), (end-18, 15), (end-18, 18)]:
+    for offset, size in [(start, 0), (start, 2), (start, 15), (end-20, 7),
+                         (end-20, 12), (end-8, 5), (end-8, 8)]:
         image[offset:offset+size] = new[offset:offset+size]
         path.write_bytes(image)
         with boot(binary, directory) as link:

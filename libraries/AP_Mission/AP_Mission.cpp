@@ -1054,7 +1054,7 @@ bool AP_Mission::read_cmd_from_storage(uint16_t index, Mission_Command& cmd) con
 #if AP_MISSION_EXTENSIONS_ENABLED
         AP_Mission_Storage::Extension value;
         bool found;
-        if (!_storage.read_extension(index, value, found)) {
+        if (!_storage.read_extension(index, record, value, found)) {
             return false;
         }
         if (found) {
@@ -1104,7 +1104,7 @@ bool AP_Mission::read_cmd_from_storage(uint16_t index, Mission_Command& cmd) con
     }
 
 #if AP_MISSION_EXTENSIONS_ENABLED
-    if (!wide_location && !_storage.read_extension(index, cmd.extension, cmd.has_extension)) {
+    if (!wide_location && !_storage.read_extension(index, record, cmd.extension, cmd.has_extension)) {
         return false;
     }
 #endif
