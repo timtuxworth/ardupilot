@@ -15,12 +15,12 @@ from pymavlink import mavutil
 
 
 @contextmanager
-def boot(binary, directory, cut_power=False, instance=71, flash=False, cut_after=None):
+def boot(binary, directory, cut_power=False, instance=71, flash=False, cut_after=None, model="plane"):
     env = os.environ.copy()
     if cut_after is not None:
         env["SITL_STORAGE_CUT_AFTER"] = str(cut_after)
     extra = ["--set-storage-posix-enabled", "0", "--set-storage-flash-enabled", "1"] if flash else []
-    with subprocess.Popen([binary, "--model", "plane", "--speedup", "5", "-I%u" % instance,
+    with subprocess.Popen([binary, "--model", model, "--speedup", "5", "-I%u" % instance,
                            "--home", "-35.362938,149.165085,585,354", *extra], env=env,
                           cwd=directory, stdout=subprocess.DEVNULL) as proc:
         try:
