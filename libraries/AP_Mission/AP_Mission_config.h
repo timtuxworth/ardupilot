@@ -18,6 +18,11 @@
 #define AP_MISSION_PAGED_MIN_KB 64
 #endif
 
+// largest BRD_SD_MISSION the 16 bit mission count can address
+#ifndef AP_MISSION_PAGED_MAX_KB
+#define AP_MISSION_PAGED_MAX_KB 480
+#endif
+
 #ifndef AP_MISSION_ENABLED
 #define AP_MISSION_ENABLED 1
 #endif
