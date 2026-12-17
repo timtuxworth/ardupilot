@@ -7849,6 +7849,34 @@ return update()
         if self.get_distance(loc, self.get_location()) > 35:
             raise NotAchievedException("Did not land close to home")
 
+    def RTLWhileMissionIndexing(self):
+        '''RTL requested while a replaced mission is still being indexed still reaches its landing sequence'''
+        self.install_test_script_context("mission_replace_rtl.lua")
+        self.set_parameters({
+            "RTL_AUTOLAND": 2,  # land at the DO_LAND_START straight away
+            "SCR_ENABLE": 1,
+            "SCR_VM_I_COUNT": 1000000,
+        })
+        self.reboot_sitl()
+        self.upload_simple_relhome_mission([
+            (mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 30),
+            (mavutil.mavlink.MAV_CMD_NAV_LOITER_UNLIM, 0, 0, 30),
+        ])
+        self.change_mode('AUTO')
+        self.wait_ready_to_arm()
+        self.arm_vehicle()
+        self.wait_current_waypoint(2)
+        self.change_mode('FBWA')
+
+        # the script replaces the mission and starts RTL in one call, while
+        # the new mission has not been indexed yet
+        count = 640
+        self.set_parameter("SCR_USER1", count)
+        self.wait_mode('RTL', timeout=10)
+        self.wait_mode('AUTO', timeout=30)
+        self.wait_current_waypoint(count + 2)
+        self.disarm_vehicle(force=True)
+
     def MissionIndexFollowsEdits(self):
         '''pre-arm mission checks follow single item edits'''
         self.install_test_script_context("mission_index_edit.lua")
@@ -17114,6 +17142,7 @@ return update, 200
             self.MANUAL_CONTROL,
             self.MissionInternalCapacity,
             self.MissionIndexFollowsEdits,
+            self.RTLWhileMissionIndexing,
             self.SDCardWPTest,
             self.SDCardWPTestLarge,
             self.SagetechMXS,
