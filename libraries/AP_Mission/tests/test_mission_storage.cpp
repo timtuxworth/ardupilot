@@ -88,6 +88,83 @@ TEST(MissionStorage, WaypointParameters)
     EXPECT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_INVALID_PARAM3);
 }
 
+TEST(MissionStorage, WireAltitude)
+{
+    mavlink_mission_item_int_t item {};
+    item.command = MAV_CMD_NAV_WAYPOINT;
+    item.x = -353629381;
+    item.y = 1491650857;
+    AP_Mission::Mission_Command cmd {};
+    mavlink_mission_item_int_t result {};
+    for (auto frame : {MAV_FRAME_GLOBAL, MAV_FRAME_GLOBAL_RELATIVE_ALT
+#if AP_TERRAIN_AVAILABLE
+                       , MAV_FRAME_GLOBAL_TERRAIN_ALT
+#endif
+         }) {
+        item.frame = frame;
+        for (float z : {0.0f, -0.0f, 100.25f, -1.125f, 0.005f, 82999.75f}) {
+            item.z = z;
+            ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
+            EXPECT_FALSE(cmd.has_extension);
+            EXPECT_EQ(cmd.content.location.alt, int32_t(z * 100.0f));
+            const float legacy = cmd.content.location.alt * 0.01f;
+            EXPECT_EQ(cmd.wire_altitude_bits() != 0, memcmp(&z, &legacy, sizeof(z)) != 0);
+            ASSERT_TRUE(AP_Mission::mission_cmd_to_mavlink_int(cmd, result));
+            EXPECT_EQ(result.frame, frame);
+            EXPECT_EQ(result.x, item.x);
+            EXPECT_EQ(result.y, item.y);
+            EXPECT_EQ(memcmp(&result.z, &z, sizeof(z)), 0);
+        }
+    }
+
+    item.param1 = 1.75f;
+    item.param2 = 3.25f;
+    item.param3 = 2.5f;
+    item.param4 = 90.125f;
+    item.z = -1.125f;
+    ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
+    ASSERT_TRUE(cmd.has_extension);
+    EXPECT_EQ(cmd.content.location.alt, -112);
+    ASSERT_TRUE(AP_Mission::mission_cmd_to_mavlink_int(cmd, result));
+    EXPECT_FLOAT_EQ(result.z, -1.125f);
+    EXPECT_FLOAT_EQ(result.param4, 90.125f);
+    cmd.content.location.alt = 375;
+    EXPECT_EQ(cmd.wire_altitude_bits(), 0U);
+    ASSERT_TRUE(AP_Mission::mission_cmd_to_mavlink_int(cmd, result));
+    EXPECT_FLOAT_EQ(result.z, 3.75f);
+}
+
+TEST(MissionStorage, DownloadOnlyOptions)
+{
+    mavlink_mission_item_int_t item {};
+    item.command = MAV_CMD_DO_FENCE_ENABLE;
+    item.param1 = 1;
+    AP_Mission::Mission_Command cmd {};
+    ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
+    ASSERT_FALSE(cmd.has_extension);
+    item.param2 = 3;
+    ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
+    EXPECT_EQ(cmd.p1, 1);
+    mavlink_mission_item_int_t result {};
+    ASSERT_TRUE(AP_Mission::mission_cmd_to_mavlink_int(cmd, result));
+    EXPECT_FLOAT_EQ(result.param2, 3);
+    item = {};
+    item.command = MAV_CMD_NAV_LAND;
+    item.param1 = 15.25f;
+    item.param4 = -1;
+    ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
+    EXPECT_EQ(cmd.extension.required_blocks(cmd.id), 1);
+    item.param2 = 2;
+    item.param4 = -111.25f;
+    ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
+    EXPECT_EQ(cmd.extension.required_blocks(cmd.id), 2);
+    EXPECT_TRUE(cmd.content.location.loiter_ccw);
+    EXPECT_FLOAT_EQ(cmd.precise_p1(), 15.25f);
+    ASSERT_TRUE(AP_Mission::mission_cmd_to_mavlink_int(cmd, result));
+    EXPECT_FLOAT_EQ(result.param2, 2);
+    EXPECT_FLOAT_EQ(result.param4, -111.25f);
+}
+
 TEST(MissionStorage, PrecisionBlocks)
 {
     mavlink_mission_item_int_t item {};

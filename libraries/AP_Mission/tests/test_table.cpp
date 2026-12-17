@@ -190,6 +190,41 @@ TEST(MissionTable, ReplaceChangesBlockCount)
     EXPECT_EQ(again.entries(), 0U);
 }
 
+TEST(MissionTable, IndependentAltitude)
+{
+    MemBackend backend(SIZE);
+    AP_Mission_Table table(backend);
+    table.load(RECORDS_END);
+    const auto v = make_value(16, 2);
+    const uint32_t bits = 0xBF900000; // -1.125 m
+    uint8_t data[16] {};
+    uint8_t blocks;
+    uint32_t altitude;
+    for (uint8_t n : {0, 1, 2, 1, 0}) {
+        ASSERT_TRUE(table.set(1, v.record, v.data, n, RECORDS_END, bits));
+        table.load(RECORDS_END);
+        EXPECT_EQ(table.entries(), 1 + n);
+        ASSERT_EQ(table.find(1, v.record, data, blocks, &altitude), AP_Mission_Table::Result::FOUND);
+        EXPECT_EQ(altitude, bits);
+        EXPECT_EQ(blocks, n);
+        EXPECT_EQ(memcmp(data, v.data, n * 8U), 0);
+        // A parameter-only reader never sees altitude as a continuation.
+        table.find(1, v.record, data, blocks);
+        EXPECT_EQ(blocks, n);
+        auto edited = v;
+        edited.record[3] ^= 1;
+        EXPECT_EQ(table.find(1, edited.record, data, blocks, &altitude), AP_Mission_Table::Result::ABSENT);
+        EXPECT_EQ(altitude, 0U);
+    }
+    ASSERT_TRUE(table.set(1, v.record, v.data, 2, RECORDS_END, bits));
+    backend.bytes[SIZE - 8 - 3 * 12 + 6] ^= 1;
+    ASSERT_EQ(table.find(1, v.record, data, blocks, &altitude), AP_Mission_Table::Result::FOUND);
+    EXPECT_EQ(altitude, 0U);
+    EXPECT_EQ(blocks, 2);
+    ASSERT_TRUE(table.remove(1));
+    EXPECT_EQ(table.reserved_bytes(), 0U);
+}
+
 TEST(MissionTable, Truncate)
 {
     MemBackend backend(SIZE);
