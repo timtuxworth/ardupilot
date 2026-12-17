@@ -1066,6 +1066,18 @@ class AutoTestCopter(vehicle_test_suite.TestSuite):
         """A sub-second hold must stop the vehicle before the next leg"""
         self.check_waypoint_hold(mavutil.mavlink.MAV_CMD_NAV_WAYPOINT)
 
+    def ResumeRepeatPrecision(self):
+        """Check that a fractional repeat distance reaches the running mission"""
+        self.context_collect("STATUSTEXT")
+        self.start_flying_simple_relhome_mission([
+            (mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 20),
+            self.create_MISSION_ITEM_INT(mavutil.mavlink.MAV_CMD_DO_SET_RESUME_REPEAT_DIST, p1=0.75),
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 30, 0, 20),
+            (mavutil.mavlink.MAV_CMD_NAV_RETURN_TO_LAUNCH, 0, 0, 0),
+        ])
+        self.wait_statustext("Resume repeat dist set to 0.75 m", check_context=True)
+        self.wait_disarmed()
+
     def GuidedTimeoutPrecision(self):
         """A half-second guided limit must neither disable the timer nor round up to one second"""
         self.set_message_rate_hz(mavutil.mavlink.MAVLINK_MSG_ID_MISSION_CURRENT, 20)
@@ -23876,6 +23888,7 @@ class AutoTestCopter(vehicle_test_suite.TestSuite):
             self.WPArcs2,
             self.WaypointHoldPrecision,
             self.SplineHoldPrecision,
+            self.ResumeRepeatPrecision,
             self.GuidedTimeoutPrecision,
             self.WPArcDelay,
             self.WPArcSplineDefinedStart,
