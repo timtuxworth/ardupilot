@@ -40,6 +40,49 @@ needs a separate compatibility decision. A reader for legacy data only
 solves the upgrade direction. Do not automatically convert a legacy mission
 on boot or on an ordinary edit.
 
+## Layers
+
+Flight code and the MAVLink protocol code see only `AP_Mission` and
+`Mission_Command`. Everything below is private to the mission library:
+
+```text
+AP_Mission              commands, navigation state, upload transaction
+AP_Mission_Storage      records, header, extensions, journal
+AP_Mission_Backend      a byte area: size, read, write, flush
+  AP_Mission_InternalBackend   StorageManager: internal storage, or a
+                               microSD file of up to 64 KiB held in RAM
+  AP_Mission_FileBackend       microSD file of more than 64 KiB
+```
+
+`AP_Mission_Storage` addresses records at `4 + 15 * i` and locates the
+footer from the end of the area, whichever backend it sits on. Its
+durability barrier is `flush()`: every earlier write is on the medium
+when it returns.
+
+### Paged microSD file
+
+`FileBackend` keeps four 1 KiB pages in RAM, whatever the file size, so
+a 480 KiB mission needs about 5 KiB. It is write-back. Only the IO thread
+touches the file:
+
+- A caller that misses asks for the page and waits for the IO thread, for
+  at most `AP_MISSION_MISS_TIMEOUT_MS`, then gets a failure. It never
+  waits on the filesystem lock.
+- The page table lock is not held across file access. Dirty pages are
+  written from a copy, so callers can keep editing.
+- The IO thread writes dirty pages, syncs once none are left and reads
+  ahead on a forward scan. `flush()` forces all of that and waits.
+
+Reading the card on the calling thread was tried on hardware and stalled
+the main loop on the filesystem lock held by the IO thread, enough for
+the watchdog to reset the board during a large upload.
+
+SITL runs the file access on the calling thread
+(`AP_MISSION_PAGED_SERVICE_INLINE`), because its clock only advances while
+the main thread runs. The redo image `mission.stg.redo` is still written
+on the calling thread, so the SD journal stays SITL-only until it goes
+through the IO thread as well.
+
 ## Command extensions (SITL prototype)
 
 Missions with a legacy equivalent retain the original header and records.

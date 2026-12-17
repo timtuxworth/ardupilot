@@ -4,9 +4,6 @@
 #include "AP_Mission.h"
 #include <AP_Math/crc.h>
 #include <GCS_MAVLink/GCS.h>
-#if AP_MISSION_PAGED_STORAGE
-#include <AP_Filesystem/AP_Filesystem.h>
-#endif
 
 static uint32_t extend_crc(uint32_t crc, const void *data, uint32_t len)
 {
@@ -15,12 +12,7 @@ static uint32_t extend_crc(uint32_t crc, const void *data, uint32_t len)
 
 uint32_t AP_Mission_Storage::size_bytes() const
 {
-#if AP_MISSION_PAGED_STORAGE
-    if (fd >= 0) {
-        return file_size;
-    }
-#endif
-    return storage.size();
+    return be->size();
 }
 
 // Distances are measured backwards from the end of the selected storage area.
@@ -29,13 +21,7 @@ bool AP_Mission_Storage::tail_read(uint32_t distance, void *data, uint32_t len) 
     if (distance < len || distance > size_bytes()) {
         return false;
     }
-    const int32_t pos = size_bytes() - distance;
-#if AP_MISSION_PAGED_STORAGE
-    if (fd >= 0) {
-        return AP::FS().lseek(fd, pos, SEEK_SET) == pos && AP::FS().read(fd, data, len) == int32_t(len);
-    }
-#endif
-    return storage.read_block(data, pos, len);
+    return be->read(size_bytes() - distance, data, len);
 }
 
 bool AP_Mission_Storage::tail_write(uint32_t distance, const void *data, uint32_t len)
@@ -43,13 +29,7 @@ bool AP_Mission_Storage::tail_write(uint32_t distance, const void *data, uint32_
     if (distance < len || distance > size_bytes()) {
         return false;
     }
-    const int32_t pos = size_bytes() - distance;
-#if AP_MISSION_PAGED_STORAGE
-    if (fd >= 0) {
-        return AP::FS().lseek(fd, pos, SEEK_SET) == pos && AP::FS().write(fd, data, len) == int32_t(len);
-    }
-#endif
-    return storage.write_block(pos, data, len);
+    return be->write(size_bytes() - distance, data, len);
 }
 
 bool AP_Mission_Storage::read_entry(uint16_t slot, Entry &entry) const
