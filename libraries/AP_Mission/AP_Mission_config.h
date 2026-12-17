@@ -56,6 +56,16 @@
 #endif // AP_MISSION_INDEX_LIST_MAX
 
 #ifndef AP_MISSION_INDEX_STEP_ITEMS
-// commands indexed per call while the index is being built
-#define AP_MISSION_INDEX_STEP_ITEMS 64
+// commands indexed between checks of the time budget
+#define AP_MISSION_INDEX_STEP_ITEMS 16
 #endif // AP_MISSION_INDEX_STEP_ITEMS
+
+#ifndef AP_MISSION_INDEX_DISARMED_US
+// time one index_update() call may spend building the index when disarmed
+#define AP_MISSION_INDEX_DISARMED_US 4000
+#endif // AP_MISSION_INDEX_DISARMED_US
+
+#ifndef AP_MISSION_INDEX_ARMED_US
+// and when armed
+#define AP_MISSION_INDEX_ARMED_US 300
+#endif // AP_MISSION_INDEX_ARMED_US

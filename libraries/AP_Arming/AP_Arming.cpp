@@ -949,6 +949,22 @@ bool AP_Arming::manual_transmitter_checks(bool report)
 bool AP_Arming::mission_checks(bool report)
 {
     AP_Mission &mission = AP::mission();
+    if (check_enabled(Check::MISSION)) {
+        uint16_t bad_item;
+        switch (mission.index_failure(bad_item)) {
+        case AP_Mission_Index::Failure::NONE:
+            break;
+        case AP_Mission_Index::Failure::UNREADABLE_ITEM:
+            check_failed(Check::MISSION, report, "Mission item %u unreadable", unsigned(bad_item));
+            return false;
+        case AP_Mission_Index::Failure::TOO_MANY_LAND_STARTS:
+            check_failed(Check::MISSION, report, "Over %u DO_LAND_START items", unsigned(AP_MISSION_INDEX_LIST_MAX));
+            return false;
+        case AP_Mission_Index::Failure::TOO_MANY_RETURN_PATHS:
+            check_failed(Check::MISSION, report, "Over %u DO_RETURN_PATH_START items", unsigned(AP_MISSION_INDEX_LIST_MAX));
+            return false;
+        }
+    }
     if (check_enabled(Check::MISSION) && _required_mission_items) {
         const struct MisItemTable {
           MIS_ITEM_CHECK check;
@@ -972,6 +988,9 @@ bool AP_Arming::mission_checks(bool report)
                     return false;
                 case AP_Mission::ScanResult::PENDING:
                     check_failed(Check::MISSION, report, "Mission is being indexed");
+                    return false;
+                case AP_Mission::ScanResult::FAILED:
+                    check_failed(Check::MISSION, report, "Mission index unavailable");
                     return false;
                 }
             }
@@ -1011,6 +1030,9 @@ bool AP_Arming::mission_checks(bool report)
             return false;
         case AP_Mission::ScanResult::PENDING:
             check_failed(Check::MISSION, report, "Mission is being indexed");
+            return false;
+        case AP_Mission::ScanResult::FAILED:
+            check_failed(Check::MISSION, report, "Mission index unavailable");
             return false;
         }
     }

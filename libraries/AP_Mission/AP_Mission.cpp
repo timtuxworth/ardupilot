@@ -117,7 +117,7 @@ void AP_Mission::init()
     available = available && _storage.recover(_cmd_total);
 #endif
     _commands_max = available && check_eeprom_version() ? _storage.capacity() : 0;
-    index_reset();
+    _index.reset();
 #if AP_SDCARD_STORAGE_ENABLED
     _failed_sdcard_storage = size_kb > 0 && _commands_max == 0;
 #endif
@@ -376,7 +376,7 @@ bool AP_Mission::clear()
             return false;
         }
         _storage.load_extensions(0);
-        index_reset();
+        _index.reset();
         _last_change_time_ms = AP_HAL::millis();
     }
 #endif
@@ -403,8 +403,8 @@ void AP_Mission::truncate(uint16_t index)
         _storage.truncate(index);
 #endif
         _cmd_total.set_and_save(index);
-        if (index < _index.built_to) {
-            index_reset();
+        if (index < _index.next()) {
+            _index.reset();
         }
         _last_change_time_ms = AP_HAL::millis();
     }
@@ -1174,6 +1174,36 @@ AP_Mission_Storage::Record AP_Mission::pack_record(const Mission_Command &cmd)
     return record;
 }
 
+// reads commands for the mission index
+class AP_Mission::IndexReader : public AP_Mission_Index::Reader {
+public:
+    explicit IndexReader(const AP_Mission &mission) : _mission(mission) {}
+
+    bool read(uint16_t index, AP_Mission_Index::Item &item) const override
+    {
+        WITH_SEMAPHORE(_mission._rsem);
+        AP_Mission_Storage::Record record;
+        if (!_mission._storage.read(index, record)) {
+            return false;
+        }
+        item = {};
+        item.id = record.id();
+        item.takeoff = _mission.is_takeoff_type_cmd(item.id);
+        if (stored_in_location(item.id)) {
+            Mission_Command cmd;
+            if (!_mission.read_cmd_from_storage(index, cmd)) {
+                return false;
+            }
+            item.has_location = true;
+            item.loc = cmd.content.location;
+        }
+        return true;
+    }
+
+private:
+    const AP_Mission &_mission;
+};
+
 /// write_cmd_to_storage - write a command to storage
 ///     index is used to calculate the storage location
 ///     true is returned if successful
@@ -1191,9 +1221,10 @@ bool AP_Mission::write_cmd_to_storage(uint16_t index, const Mission_Command& cmd
     }
 
     // an indexed command is being replaced: remember what it was
-    const bool indexed = index >= 1 && index < _index.built_to;
-    Mission_Command replaced;
-    const bool have_replaced = indexed && read_cmd_from_storage(index, replaced);
+    const IndexReader reader {*this};
+    const bool indexed = index >= 1 && index < _index.next();
+    AP_Mission_Index::Item replaced {};
+    const bool have_replaced = indexed && reader.read(index, replaced);
 
     const auto record = pack_record(cmd);
     const bool wide_location = cmd.id >= 256 && stored_in_location(cmd.id);
@@ -1212,11 +1243,11 @@ bool AP_Mission::write_cmd_to_storage(uint16_t index, const Mission_Command& cmd
     }
 
     if (indexed) {
-        Mission_Command written;
-        if (have_replaced && index_remove(index, replaced) && read_cmd_from_storage(index, written)) {
-            index_add(index, written);
+        AP_Mission_Index::Item written {};
+        if (have_replaced && reader.read(index, written)) {
+            _index.replace(reader, index, replaced, written);
         } else {
-            index_reset();
+            _index.reset();
         }
     }
 
@@ -3029,13 +3060,19 @@ uint16_t AP_Mission::get_landing_sequence_start(const Location &current_loc)
     float min_distance = -1;
 
     // The index is still being built for a new mission
-    if (!index_complete()) {
+    if (index_pending()) {
+        return 0;
+    }
+    const auto &land_starts = _index.land_starts();
+    if (land_starts.overflow) {
+        // the list is not complete, so the nearest may be missing
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Over %u DO_LAND_START items", unsigned(AP_MISSION_INDEX_LIST_MAX));
         return 0;
     }
 
     // Go through the landing start commands looking for the nearest
-    for (uint8_t n = 0; n < _index.land_start.count; n++) {
-        const uint16_t i = _index.land_start.item[n];
+    for (uint8_t n = 0; n < land_starts.count; n++) {
+        const uint16_t i = land_starts.item[n];
         Mission_Command tmp;
         if (!read_cmd_from_storage(i, tmp)) {
             continue;
@@ -3107,13 +3144,18 @@ bool AP_Mission::jump_to_closest_mission_leg(const Location &current_loc)
     uint16_t search_remaining = 1000;
 
     // The index is still being built for a new mission
-    if (!index_complete()) {
+    if (index_pending()) {
+        return false;
+    }
+    const auto &return_paths = _index.return_paths();
+    if (return_paths.overflow) {
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Over %u DO_RETURN_PATH_START items", unsigned(AP_MISSION_INDEX_LIST_MAX));
         return false;
     }
 
     // Go through each DO_RETURN_PATH_START
-    for (uint8_t n = 0; n < _index.return_path.count; n++) {
-        const uint16_t i = _index.return_path.item[n];
+    for (uint8_t n = 0; n < return_paths.count; n++) {
+        const uint16_t i = return_paths.item[n];
         uint16_t tmp_index;
         uint16_t tmp_leg_start_index;
         Location tmp_rejoin_loc;
@@ -3658,13 +3700,30 @@ bool AP_Mission::cmd_has_location(const uint16_t command)
     return stored_in_location(command);
 }
 
+// index more commands, for as long as the time budget allows
+void AP_Mission::index_update()
+{
+    if (!index_pending()) {
+        return;
+    }
+    WITH_SEMAPHORE(_rsem);
+    const IndexReader reader {*this};
+    const uint32_t budget_us = hal.util->get_soft_armed() ? AP_MISSION_INDEX_ARMED_US : AP_MISSION_INDEX_DISARMED_US;
+    const uint32_t start_us = AP_HAL::micros();
+    do {
+        if (_index.update(reader, _cmd_total, AP_HAL::millis(), AP_MISSION_INDEX_STEP_ITEMS) == 0) {
+            break;
+        }
+    } while (AP_HAL::micros() - start_us < budget_us);
+}
+
 /*
   return true if the mission has a terrain relative item, or might have
   while the index is being built
  */
 bool AP_Mission::contains_terrain_alt_items(void) const
 {
-    return _index.terrain_alt > 0 || !index_complete();
+    return _index.terrain_alt(_cmd_total) != ScanResult::NOT_FOUND;
 }
 
 // reset the mission history to prevent recalling previous mission histories after a mission restart.

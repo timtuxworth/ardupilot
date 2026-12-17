@@ -7881,6 +7881,15 @@ return update()
         self.set_parameter("SCR_USER1", mavutil.mavlink.MAV_CMD_NAV_WAYPOINT)
         self.wait_ready_to_arm()
 
+        self.start_subtest("more landing starts than the index lists")
+        self.set_parameter("RTL_AUTOLAND", 1)
+        items = [(mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 100, 0, 50)]
+        items += [(mavutil.mavlink.MAV_CMD_DO_LAND_START, 0, 0, 0)] * 17
+        self.upload_simple_relhome_mission(items)
+        self.assert_prearm_failure("Over 16 DO_LAND_START items", other_prearm_failures_fatal=False)
+        self.upload_simple_relhome_mission(items[:17])
+        self.wait_ready_to_arm()
+
     def MissionInternalCapacity(self):
         """Keep every record in Plane's 16 KiB SITL storage layout"""
         self.install_example_script_context("mission_spiral.lua")
