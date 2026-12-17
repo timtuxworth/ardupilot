@@ -8843,10 +8843,15 @@ return update()
         self.check_altitude_wait_wiggle(10)
 
     def AltitudeWaitPrecision(self):
-        """A subsecond interval must not disable the altitude-wait servo wiggle"""
-        self.check_altitude_wait_wiggle(0.75)
+        """Verify fractional altitude-wait timing from elevator cycles"""
+        # A wiggle takes about four seconds. Measure consecutive starts
+        # above that duration to distinguish 5.5 s from the 6 s fallback.
+        self.check_altitude_wait_wiggle(5.5, measure=True)
 
-    def check_altitude_wait_wiggle(self, interval):
+    def check_altitude_wait_wiggle(self, interval, measure=False):
+        starts = []
+        if measure:
+            self.set_message_rate_hz(mavutil.mavlink.MAVLINK_MSG_ID_SERVO_OUTPUT_RAW, 20)
         self.upload_simple_relhome_mission([
             self.create_MISSION_ITEM_INT(
                 mavutil.mavlink.MAV_CMD_NAV_ALTITUDE_WAIT,
@@ -8871,6 +8876,11 @@ return update()
                     servo_wiggled[1] = True
                 if m.servo2_raw != 1500:
                     servo_wiggled[2] = True
+                    if measure and abs(m.servo2_raw - 1500) > 100:
+                        now = m.time_usec * 1.0e-6
+                        # Group both halves of the elevator movement.
+                        if not starts or now - starts[-1] > 3:
+                            starts.append(now)
                 if m.servo4_raw != 1500:
                     servo_wiggled[4] = True
 
@@ -8897,6 +8907,14 @@ return update()
             raise NotAchievedException("Not all servos have moved within the test frame")
 
         self.disarm_vehicle()
+        if measure:
+            if len(starts) < 5:
+                raise NotAchievedException("Too few elevator cycles %s" % starts)
+            # Skip the first cycle, which may already be in progress at arm.
+            period = (starts[-1] - starts[1]) / (len(starts) - 2)
+            self.progress("Measured altitude wait interval %.3f s" % period)
+            if abs(period - interval) > 0.25:
+                raise NotAchievedException("Unexpected wiggle interval %.3f s" % period)
 
     def WaypointPassBy(self):
         '''test NAV_WAYPOINT param3 (pass-by distance) and its interaction with param2'''
