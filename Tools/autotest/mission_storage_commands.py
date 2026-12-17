@@ -28,6 +28,12 @@ PRECISE = [
     (22, 12.25, 0, 0, 0, *LOC),
     (21, 14.75, 0, 0, 1, *LOC),
     (36, -95.75, 0, 0, 0, *LOC),
+    (222, 0.75, 1, 100, 50, 0, 0, 0),
+    (215, 3.75, 0, 0, 0, 0, 0, 0),
+    (83, 100, 2, 0.75, 0, 0, 0, 0),
+    (94, 12.375, 0, 0, 0, *LOC),
+    (223, 1, 0, 12.375, 0, 0, 0, 0),
+    (196, 1, 0, 0, 0, -15, 20, -34.375),
 ]
 LEGACY = [
     HOME, HOME,
@@ -40,6 +46,12 @@ LEGACY = [
     (22, 12, 0, 0, 0, *LOC),
     (21, 14, 0, 0, 1, *LOC),
     (36, -95, 0, 0, 0, *LOC),
+    (222, 1, 1, 100, 50, 0, 0, 0),
+    (215, 3, 0, 0, 0, 0, 0, 0),
+    (83, 100, 2, 0, 0, 0, 0, 0),
+    (94, 12.369999885559082, 0, 0, 0, *LOC),
+    (223, 1, 0, 12.369999885559082, 0, 0, 0, 0),
+    (196, 1, 0, 0, 0, -15, 20, -34.369998931884766),
 ]
 
 
@@ -52,7 +64,8 @@ def upload(link, items, cut=False, expected=M.MAV_MISSION_ACCEPTED):
                 raise RuntimeError(msg)
             return
         cmd, *fields = items[msg.seq]
-        frame = M.MAV_FRAME_MISSION if cmd in (42702, 42703, 1000) else M.MAV_FRAME_GLOBAL_RELATIVE_ALT
+        has_location = cmd in (16, 17, 21, 22, 31, 36, 94, 4501)
+        frame = M.MAV_FRAME_GLOBAL_RELATIVE_ALT if has_location else M.MAV_FRAME_MISSION
         link.mav.mission_item_int_send(1, 1, msg.seq, frame, cmd, 0, 1, *fields)
         if cut and msg.seq == len(items) - 1:
             return
