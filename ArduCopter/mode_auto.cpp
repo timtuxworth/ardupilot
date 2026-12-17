@@ -272,7 +272,7 @@ bool ModeAuto::jump_to_landing_sequence_auto_RTL(ModeReason reason)
         if (copter.ap.initialised) {
             AP_Notify::events.user_mode_change_failed = 1;
         }
-        gcs().send_text(MAV_SEVERITY_WARNING, "Mode change to AUTO RTL failed: No landing sequence found");
+        gcs().send_text(MAV_SEVERITY_WARNING, mission.index_pending() ? "AUTO RTL failed: mission is being indexed" : "Mode change to AUTO RTL failed: No landing sequence found");
         return false;
     }
 
@@ -297,7 +297,7 @@ bool ModeAuto::return_path_start_auto_RTL(ModeReason reason)
         if (copter.ap.initialised) {
             AP_Notify::events.user_mode_change_failed = 1;
         }
-        gcs().send_text(MAV_SEVERITY_WARNING, "Mode change to AUTO RTL failed: No return path found");
+        gcs().send_text(MAV_SEVERITY_WARNING, mission.index_pending() ? "AUTO RTL failed: mission is being indexed" : "Mode change to AUTO RTL failed: No return path found");
         return false;
     }
 
@@ -323,7 +323,7 @@ bool ModeAuto::return_path_or_jump_to_landing_sequence_auto_RTL(ModeReason reaso
         if (copter.ap.initialised) {
             AP_Notify::events.user_mode_change_failed = 1;
         }
-        gcs().send_text(MAV_SEVERITY_WARNING, "Mode change to AUTO RTL failed: No return path or landing sequence found");
+        gcs().send_text(MAV_SEVERITY_WARNING, mission.index_pending() ? "AUTO RTL failed: mission is being indexed" : "Mode change to AUTO RTL failed: No return path or landing sequence found");
         return false;
     }
 
