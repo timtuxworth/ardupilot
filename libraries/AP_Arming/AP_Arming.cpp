@@ -964,8 +964,14 @@ bool AP_Arming::mission_checks(bool report)
         };
         for (uint8_t i = 0; i < ARRAY_SIZE(misChecks); i++) {
             if (_required_mission_items & misChecks[i].check) {
-                if (!mission.contains_item(misChecks[i].mis_item_type)) {
+                switch (mission.find_item(misChecks[i].mis_item_type)) {
+                case AP_Mission::ScanResult::FOUND:
+                    break;
+                case AP_Mission::ScanResult::NOT_FOUND:
                     check_failed(Check::MISSION, report, "Missing mission item: %s", misChecks[i].type);
+                    return false;
+                case AP_Mission::ScanResult::PENDING:
+                    check_failed(Check::MISSION, report, "Mission is being indexed");
                     return false;
                 }
             }
@@ -997,19 +1003,15 @@ bool AP_Arming::mission_checks(bool report)
     // Check there are no zero altitude takeoffs
     // Although technically valid in some very rare cases it's most likely that the user simply forgot to enter an altitude.
     if (check_enabled(Check::MISSION)) {
-        const uint16_t num_commands = mission.num_commands();
-        for (uint16_t i = 1; i < num_commands; i++) {
-            if (!mission.is_takeoff_type_cmd(mission.get_command_id(i))) {
-                continue;
-            }
-            AP_Mission::Mission_Command cmd;
-            if (!mission.read_cmd_from_storage(i, cmd)) {
-                continue;
-            }
-            if (cmd.content.location.alt == 0) {
-                check_failed(Check::MISSION, report, "Mission: Zero takeoff altitude");
-                return false;
-            }
+        switch (mission.find_zero_alt_takeoff()) {
+        case AP_Mission::ScanResult::NOT_FOUND:
+            break;
+        case AP_Mission::ScanResult::FOUND:
+            check_failed(Check::MISSION, report, "Mission: Zero takeoff altitude");
+            return false;
+        case AP_Mission::ScanResult::PENDING:
+            check_failed(Check::MISSION, report, "Mission is being indexed");
+            return false;
         }
     }
 

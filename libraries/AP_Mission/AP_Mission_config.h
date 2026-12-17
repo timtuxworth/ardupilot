@@ -49,3 +49,13 @@
 
 // Only SITL implements the storage durability barrier at present.
 #define AP_MISSION_ATOMIC_UPLOAD (AP_MISSION_EXTENSIONS_ENABLED && CONFIG_HAL_BOARD == HAL_BOARD_SITL)
+
+#ifndef AP_MISSION_INDEX_LIST_MAX
+// positions remembered per kind of command in the mission index
+#define AP_MISSION_INDEX_LIST_MAX 16
+#endif // AP_MISSION_INDEX_LIST_MAX
+
+#ifndef AP_MISSION_INDEX_STEP_ITEMS
+// commands indexed per call while the index is being built
+#define AP_MISSION_INDEX_STEP_ITEMS 64
+#endif // AP_MISSION_INDEX_STEP_ITEMS
