@@ -387,7 +387,9 @@ previous seven bytes. Entries run downwards from the trailer. Each is 12
 bytes: a 15-bit item index with a high continuation bit, eight payload
 bytes and a CRC-16 of the item's 15-byte base record, the index field and
 the payload. Entries are in increasing index order, starting next to the
-trailer, and lookup is a binary search. Four-parameter commands store
+trailer, and lookup is a binary search. A later entry of an item is
+checked together with the payload of its earlier entries, so blocks from
+different writes are never combined. Four-parameter commands store
 parameters 1 and 3 first, followed by parameters 2 and 4 in a continuation
 with the same index. A final optional altitude entry also sets the high
 bit. Its payload is the tag `ALT1` followed by the float32 bits. Its
@@ -403,10 +405,14 @@ waypoint, including home.
 
 Start up reads only the trailer and ignores one that is malformed or that
 claims room the records use. A missing, duplicate or damaged block, or
-values the command cannot hold, are ignored and left in place. Individual checksums cannot guarantee a consistent
-group of entries after interrupted direct writes with identical base
-bytes. A trailer read failure can also hide entries. The transaction
-guarantees below apply only to the staged upload path.
+values the command cannot hold, are ignored and left in place. After an
+interrupted direct write, an item reads as its old value, its new value or
+its base record, never a mixture: a block that does not match the blocks
+beside it is not used. An unreadable trailer is not the same as an empty
+table. The table is then unknown, reads report an error and every change
+to it (and every item write that could change it) fails until a reload
+succeeds, so entries of other items are never lost. The transaction
+guarantees below apply to the staged upload path.
 
 The table replaces an earlier prototype layout (an 18-byte `LTR1` footer
 with a whole-mission CRC-32) that never shipped. A mission saved in that

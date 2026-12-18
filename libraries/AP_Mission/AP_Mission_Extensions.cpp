@@ -42,6 +42,7 @@ bool AP_Mission_Storage::read_extension(uint16_t index, const Record &record, Ex
 
 void AP_Mission_Storage::load_extensions(uint16_t count)
 {
+    // a failed load is remembered by the table and retried before it changes
     table.load(4U + count * sizeof(Record));
 }
 
@@ -50,11 +51,18 @@ bool AP_Mission_Storage::store(uint16_t index, const Record &record, uint16_t co
     if (extension != nullptr && !extension->valid(record.id(), EXTENSION_VERSION)) {
         return false;
     }
-    if (index == 0 || (table.entries() == 0 && extension == nullptr && !altitude_bits)) {
+    if (index == 0) {
         return write(index, record);
     }
     const uint16_t new_count = count + unsigned(index == count);
     const uint32_t end = 4U + new_count * sizeof(Record);
+    if (table.unreadable() && !table.load(4U + count * sizeof(Record))) {
+        // the entries of other items may be there: change nothing
+        return false;
+    }
+    if (table.entries() == 0 && extension == nullptr && !altitude_bits) {
+        return write(index, record);
+    }
     const uint8_t blocks = extension ? extension->required_blocks(record.id()) : 0;
     if (!table.fits(index, blocks + unsigned(altitude_bits != 0), end)) {
         GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Mission: no space for extension");

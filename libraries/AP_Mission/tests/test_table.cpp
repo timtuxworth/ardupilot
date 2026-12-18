@@ -2,6 +2,7 @@
 
 #include <AP_Mission/AP_Mission_Table.h>
 
+#include <algorithm>
 #include <map>
 #include <random>
 #include <string.h>
@@ -14,6 +15,9 @@ public:
     explicit MemBackend(uint32_t size) : bytes(size, 0xFF) {}
     uint32_t size() const override { return bytes.size(); }
     bool read(uint32_t offset, void *dst, size_t n) const override {
+        if (fail_all_reads) {
+            return false;
+        }
         if (fail_read && reads++ == fail_read - 1) {
             return false;
         }
@@ -46,6 +50,7 @@ public:
     uint32_t fail_read = 0;
     uint32_t fail_write = 0;
     uint32_t torn_write = 0;
+    bool fail_all_reads = false;
     mutable uint32_t reads = 0;
     uint32_t writes = 0;
 };
@@ -413,3 +418,135 @@ TEST(MissionTable, RandomOperationsMatchModel)
 }
 
 AP_GTEST_MAIN()
+
+// Replace an item's entries with a same-base value while a write fails or
+// tears at every position. What a reader then gets is the old value, the
+// new value, or a fallback to the base record, never a mixture.
+TEST(MissionTable, SameBaseReplacementNeverMixes)
+{
+    struct Case {
+        uint8_t old_blocks, new_blocks;
+        uint32_t old_alt, new_alt;
+    };
+    const Case cases[] = {
+        {2, 2, 0, 0}, {2, 2, 0xBF900000, 0xBF900000}, {2, 2, 0xBF900000, 0x40400000},
+        {1, 1, 0xBF900000, 0x40400000}, {0, 0, 0xBF900000, 0x40400000},
+        {2, 2, 0, 0x40400000}, {2, 2, 0xBF900000, 0}, {2, 1, 0xBF900000, 0x40400000},
+        {1, 2, 0, 0}, {2, 0, 0, 0x40400000},
+    };
+    const Value base = make_value(7, 2);
+    Value next = base;
+    for (uint8_t i = 0; i < 16; i++) {
+        next.data[i] ^= 0x5A;
+    }
+    const Value other = make_value(90, 2);
+    for (const Case &c : cases) {
+        for (bool torn : {false, true}) {
+            for (uint32_t position = 1; position < 40; position++) {
+                MemBackend backend(SIZE);
+                AP_Mission_Table t(backend);
+                t.load(RECORDS_END);
+                ASSERT_TRUE(t.set(2, other.record, other.data, 2, RECORDS_END));
+                ASSERT_TRUE(t.set(4, base.record, base.data, c.old_blocks, RECORDS_END, c.old_alt));
+                ASSERT_TRUE(t.set(9, other.record, other.data, 2, RECORDS_END));
+                backend.arm(0, torn ? 0 : position, torn ? position : 0);
+                const bool done = t.set(4, next.record, next.data, c.new_blocks, RECORDS_END, c.new_alt);
+                backend.arm(0, 0);
+
+                AP_Mission_Table again(backend);
+                again.load(RECORDS_END);
+                uint8_t data[16] {};
+                uint8_t blocks = 0;
+                uint32_t alt = 0;
+                const auto result = again.find(4, base.record, data, blocks, &alt);
+                const bool old_params = blocks == c.old_blocks && memcmp(data, base.data, blocks * 8U) == 0;
+                const bool new_params = blocks == c.new_blocks && memcmp(data, next.data, blocks * 8U) == 0;
+                const bool prefix = memcmp(data, base.data, blocks * 8U) == 0 || memcmp(data, next.data, blocks * 8U) == 0;
+                // Parameters are one version or fewer blocks of one version.
+                // The altitude is the one written with the parameters, or the
+                // base value.
+                const bool ok = (old_params && (alt == 0 || alt == c.old_alt)) ||
+                                (new_params && (alt == 0 || alt == c.new_alt)) ||
+                                (prefix && alt == 0 && blocks < std::max(c.old_blocks, c.new_blocks));
+                EXPECT_TRUE(ok) << "old " << unsigned(c.old_blocks) << " new " << unsigned(c.new_blocks)
+                                << " position " << position << (torn ? " torn" : "") << " blocks " << unsigned(blocks) << " alt " << alt;
+                if (done) {
+                    EXPECT_TRUE(new_params && alt == c.new_alt);
+                }
+                (void)result;
+                EXPECT_TRUE(matches(again, 2, other) && matches(again, 9, other)) << "unrelated entry lost";
+                // a retry completes the change
+                ASSERT_TRUE(again.set(4, next.record, next.data, c.new_blocks, RECORDS_END, c.new_alt));
+                again.find(4, base.record, data, blocks, &alt);
+                EXPECT_EQ(blocks, c.new_blocks);
+                EXPECT_EQ(alt, c.new_alt);
+                EXPECT_EQ(memcmp(data, next.data, blocks * 8U), 0);
+            }
+        }
+    }
+}
+
+// The pair of blocks in the original report: the first block is written, the
+// second fails, so the first is new and the second old.
+TEST(MissionTable, SecondBlockFailureIsNotAMixture)
+{
+    MemBackend backend(SIZE);
+    AP_Mission_Table t(backend);
+    t.load(RECORDS_END);
+    const Value before = make_value(3, 2);
+    Value after = before;
+    after.data[0] ^= 0xFF;
+    after.data[8] ^= 0xFF;
+    ASSERT_TRUE(t.set(1, before.record, before.data, 2, RECORDS_END));
+    backend.arm(0, 2);
+    EXPECT_FALSE(t.set(1, after.record, after.data, 2, RECORDS_END));
+    AP_Mission_Table again(backend);
+    again.load(RECORDS_END);
+    uint8_t data[16] {};
+    uint8_t blocks;
+    again.find(1, before.record, data, blocks);
+    EXPECT_LT(blocks, 2);
+}
+
+TEST(MissionTable, UnreadableTrailerIsNotEmpty)
+{
+    MemBackend backend(SIZE);
+    AP_Mission_Table t(backend);
+    t.load(RECORDS_END);
+    const Value one = make_value(1, 2);
+    const Value two = make_value(2, 1);
+    ASSERT_TRUE(t.set(1, one.record, one.data, 2, RECORDS_END, 0x40400000));
+    const auto saved = backend.bytes;
+
+    // persistent failure: nothing is changed and reads report the error
+    backend.fail_all_reads = true;
+    AP_Mission_Table failed(backend);
+    EXPECT_FALSE(failed.load(RECORDS_END));
+    EXPECT_TRUE(failed.unreadable());
+    uint8_t data[16];
+    uint8_t blocks;
+    EXPECT_EQ(failed.find(1, one.record, data, blocks), AP_Mission_Table::Result::IO_ERROR);
+    backend.writes = 0;
+    EXPECT_FALSE(failed.set(2, two.record, two.data, 1, RECORDS_END));
+    EXPECT_FALSE(failed.remove(1));
+    EXPECT_FALSE(failed.truncate(0));
+    EXPECT_FALSE(failed.fits(2, 1, RECORDS_END));
+    EXPECT_EQ(backend.writes, 0U);
+    EXPECT_EQ(backend.bytes, saved);
+
+    // transient failure: the next change retries the load first
+    backend.fail_all_reads = false;
+    AP_Mission_Table transient(backend);
+    backend.arm(1, 0);
+    EXPECT_FALSE(transient.load(RECORDS_END));
+    ASSERT_TRUE(transient.set(2, two.record, two.data, 1, RECORDS_END));
+    EXPECT_FALSE(transient.unreadable());
+    AP_Mission_Table reboot(backend);
+    reboot.load(RECORDS_END);
+    EXPECT_EQ(reboot.entries(), 4U);
+    uint32_t alt = 0;
+    EXPECT_EQ(reboot.find(1, one.record, data, blocks, &alt), AP_Mission_Table::Result::FOUND);
+    EXPECT_EQ(blocks, 2);
+    EXPECT_EQ(alt, 0x40400000U);
+    EXPECT_TRUE(matches(reboot, 2, two));
+}

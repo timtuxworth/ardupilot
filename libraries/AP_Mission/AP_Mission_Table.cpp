@@ -11,21 +11,24 @@
 // a few slots can share an item after an interrupted change
 #define LOCATE_LIMIT 4
 
-uint16_t AP_Mission_Table::entry_check(const uint8_t *record, uint16_t item_block, const uint8_t *payload)
+// prior is the payload of the item's earlier entries, so that a later entry
+// is only valid beside the ones it was written with
+uint16_t AP_Mission_Table::entry_check(const uint8_t *record, uint16_t item_block, const uint8_t *payload, const uint8_t *prior, uint8_t prior_len)
 {
-    uint8_t buf[RECORD_BYTES + 2 + BLOCK_BYTES];
+    uint8_t buf[RECORD_BYTES + 2 + BLOCK_BYTES + MAX_BLOCKS * BLOCK_BYTES];
     memcpy(buf, record, RECORD_BYTES);
     memcpy(buf + RECORD_BYTES, &item_block, 2);
     memcpy(buf + RECORD_BYTES + 2, payload, BLOCK_BYTES);
-    return crc16_ccitt(buf, sizeof(buf), 0xFFFF);
+    memcpy(buf + RECORD_BYTES + 2 + BLOCK_BYTES, prior, prior_len);
+    return crc16_ccitt(buf, RECORD_BYTES + 2 + BLOCK_BYTES + prior_len, 0xFFFF);
 }
 
 AP_Mission_Table::Entry AP_Mission_Table::make_entry(uint16_t item, uint8_t block, const uint8_t *record, const uint8_t *data)
 {
     Entry entry;
     entry.item_block = item | (uint16_t(block) << 15);
-    memcpy(entry.payload, data, BLOCK_BYTES);
-    entry.check = entry_check(record, entry.item_block, entry.payload);
+    memcpy(entry.payload, data + block * BLOCK_BYTES, BLOCK_BYTES);
+    entry.check = entry_check(record, entry.item_block, entry.payload, data, block * BLOCK_BYTES);
     return entry;
 }
 
@@ -37,18 +40,20 @@ void AP_Mission_Table::pack_entry(uint8_t *out, uint16_t item, uint8_t block, co
 
 static constexpr uint32_t ALTITUDE_TAG = 0x31544C41U; // "ALT1"
 
-AP_Mission_Table::Entry AP_Mission_Table::make_altitude(uint16_t item, const uint8_t *record, uint32_t altitude_bits)
+AP_Mission_Table::Entry AP_Mission_Table::make_altitude(uint16_t item, const uint8_t *record, const uint8_t *data, uint8_t blocks, uint32_t altitude_bits)
 {
+    Entry entry;
+    entry.item_block = item | 0x8000U;
     const uint32_t payload[2] = {ALTITUDE_TAG, altitude_bits};
-    Entry entry = make_entry(item, 1, record, reinterpret_cast<const uint8_t *>(payload));
+    memcpy(entry.payload, payload, BLOCK_BYTES);
     // Never let a parameter-only reader treat this as the second block.
-    entry.check = ~entry.check;
+    entry.check = ~entry_check(record, entry.item_block, entry.payload, data, blocks * BLOCK_BYTES);
     return entry;
 }
 
-void AP_Mission_Table::pack_altitude(uint8_t *out, uint16_t item, const uint8_t *record, uint32_t altitude_bits)
+void AP_Mission_Table::pack_altitude(uint8_t *out, uint16_t item, const uint8_t *record, const uint8_t *data, uint8_t blocks, uint32_t altitude_bits)
 {
-    const Entry entry = make_altitude(item, record, altitude_bits);
+    const Entry entry = make_altitude(item, record, data, blocks, altitude_bits);
     memcpy(out, &entry, sizeof(entry));
 }
 
@@ -61,28 +66,39 @@ void AP_Mission_Table::pack_trailer(uint8_t *out, uint16_t entries)
     out[7] = crc_crc8(out, 7);
 }
 
-void AP_Mission_Table::load(uint32_t records_end)
+bool AP_Mission_Table::load(uint32_t records_end)
 {
     _entries = 0;
+    _records_end = records_end;
+    _unreadable = false;
     const uint32_t size = area_size();
     if (size < TRAILER_SIZE) {
-        return;
+        return true;
     }
     uint8_t t[TRAILER_SIZE];
     if (!_backend->read(size - TRAILER_SIZE, t, sizeof(t))) {
-        return;
+        // not the same as empty: the entries may still be there
+        _unreadable = true;
+        return false;
     }
     uint32_t magic;
     uint16_t entries;
     memcpy(&magic, &t[0], 4);
     memcpy(&entries, &t[4], 2);
     if (magic != TABLE_MAGIC || t[6] != TABLE_VERSION || t[7] != crc_crc8(t, 7) || entries == 0) {
-        return;
+        return true;
     }
     if (records_end + TRAILER_SIZE + uint32_t(ENTRY_SIZE) * entries > size) {
-        return;
+        return true;
     }
     _entries = entries;
+    return true;
+}
+
+// a changing table must be known: retry the load if the last one failed
+bool AP_Mission_Table::ready()
+{
+    return !_unreadable || load(_records_end);
 }
 
 // A table with no entries is marked by clearing the magic, so that nothing
@@ -153,6 +169,9 @@ AP_Mission_Table::Result AP_Mission_Table::find(uint16_t item, const uint8_t *re
     if (altitude_bits != nullptr) {
         *altitude_bits = 0;
     }
+    if (_unreadable) {
+        return Result::IO_ERROR;
+    }
     if (_entries == 0) {
         return Result::ABSENT;
     }
@@ -168,8 +187,8 @@ AP_Mission_Table::Result AP_Mission_Table::find(uint16_t item, const uint8_t *re
         if (entry.item() != item) {
             break;
         }
-        const uint16_t check = entry_check(record, entry.item_block, entry.payload);
-        if (entry.block() == blocks && entry.check == check) {
+        const uint16_t check = entry_check(record, entry.item_block, entry.payload, data, blocks * BLOCK_BYTES);
+        if (entry.block() == blocks && blocks < MAX_BLOCKS && entry.check == check) {
             memcpy(data + blocks * BLOCK_BYTES, entry.payload, BLOCK_BYTES);
             blocks++;
         } else if (altitude_bits != nullptr && entry.block() == 1 && entry.check == uint16_t(~check) &&
@@ -186,6 +205,9 @@ AP_Mission_Table::Result AP_Mission_Table::find(uint16_t item, const uint8_t *re
 
 bool AP_Mission_Table::fits(uint16_t item, uint8_t blocks, uint32_t records_end) const
 {
+    if (_unreadable) {
+        return false;
+    }
     uint16_t first;
     uint16_t count = 0;
     bool exact;
@@ -241,7 +263,7 @@ bool AP_Mission_Table::set(uint16_t item, const uint8_t *record, const uint8_t *
 {
     const uint8_t slots = blocks + unsigned(altitude_bits != 0);
     if (slots == 0 || blocks > MAX_BLOCKS || item == 0 || item > MAX_ITEM ||
-        !fits(item, slots, records_end)) {
+        !ready() || !fits(item, slots, records_end)) {
         return false;
     }
     uint16_t first = 0;
@@ -255,8 +277,8 @@ bool AP_Mission_Table::set(uint16_t item, const uint8_t *record, const uint8_t *
         first = 0;
     }
     const auto entry_at = [&](uint8_t block) {
-        return block == blocks ? make_altitude(item, record, altitude_bits) :
-               make_entry(item, block, record, data + block * BLOCK_BYTES);
+        return block == blocks ? make_altitude(item, record, data, blocks, altitude_bits) :
+               make_entry(item, block, record, data);
     };
     if (exact && count == slots) {
         // the same slots: replace them where they are
@@ -285,6 +307,9 @@ bool AP_Mission_Table::set(uint16_t item, const uint8_t *record, const uint8_t *
 
 bool AP_Mission_Table::remove(uint16_t item)
 {
+    if (!ready()) {
+        return false;
+    }
     while (_entries != 0) {
         uint16_t first;
         uint16_t count;
@@ -304,6 +329,9 @@ bool AP_Mission_Table::remove(uint16_t item)
 
 bool AP_Mission_Table::truncate(uint16_t count)
 {
+    if (!ready()) {
+        return false;
+    }
     if (_entries == 0) {
         return true;
     }
