@@ -220,6 +220,72 @@ TEST(MissionStage, FullAreaWithNoExtensionsKeepsEverySlot)
     EXPECT_EQ(0, info.extensions);
 }
 
+// The last record of a full area cannot carry an extension, and a 32,768th
+// is refused, each before anything is written.
+TEST(MissionLimits, FullAreaRefusesAnExtensionAndAnotherRecord)
+{
+    constexpr uint32_t AREA = 480U * 1024U;
+    MemFile file(AREA);
+    Stage stage(file, AREA);
+    ASSERT_TRUE(stage.begin());
+    for (uint16_t i = 1; i < 32766; i++) {
+        const Item item = make_item(i, 0, 0);
+        ASSERT_TRUE(stage.add(i, item.record, item.params, 0, 0));
+    }
+    const uint32_t writes = file.op;
+    const Item with_extension = make_item(32766, 1, 0);
+    EXPECT_FALSE(stage.add(32766, with_extension.record, with_extension.params, 1, 0));
+    const Item with_altitude = make_item(32766, 0, 0x41200000);
+    EXPECT_FALSE(stage.add(32766, with_altitude.record, with_altitude.params, 0, 0x41200000));
+    EXPECT_EQ(writes, file.op);
+    // refusals leave the stage usable: the plain record still fits
+    EXPECT_TRUE(stage.add(32766, with_extension.record, with_extension.params, 0, 0));
+    EXPECT_FALSE(stage.add(32767, with_extension.record, with_extension.params, 0, 0));
+    EXPECT_FALSE(stage.finish(32768, 0));
+    EXPECT_TRUE(stage.finish(32767, 0));
+}
+
+// the table's 15-bit item number and 16-bit entry count bound a larger area
+TEST(MissionLimits, ItemNumberAndEntryCountBounds)
+{
+    constexpr uint32_t AREA = 2U * 1024U * 1024U;
+    MemFile file(AREA);
+    Stage stage(file, AREA);
+    ASSERT_TRUE(stage.begin());
+    const Item item = make_item(1, 0, 0);
+    for (uint32_t i = 1; i <= Table::MAX_ITEM; i++) {
+        ASSERT_TRUE(stage.add(i, item.record, item.params, 0, 0)) << i;
+    }
+    EXPECT_FALSE(stage.add(Table::MAX_ITEM + 1, item.record, item.params, 0, 0));
+    // an item which would take the entry count past 16 bits is refused
+    MemFile file2(AREA);
+    Stage stage2(file2, AREA);
+    ASSERT_TRUE(stage2.begin());
+    const Item two = make_item(1, 2, 0x41200000);
+    uint32_t entries = 0;
+    uint16_t i = 1;
+    while (entries + 3 <= UINT16_MAX) {
+        ASSERT_TRUE(stage2.add(i++, two.record, two.params, 2, 0x41200000));
+        entries += 3;
+    }
+    // 65,535 entries is the most a trailer can count
+    EXPECT_FALSE(stage2.add(i, two.record, two.params, 1, 0));
+    EXPECT_TRUE(stage2.add(i, two.record, two.params, 0, 0));
+}
+
+TEST(MissionLimits, OffsetsAreCheckedBeforeNarrowing)
+{
+    EXPECT_TRUE(AP_Mission_PageIO::seekable(0, 0));
+    EXPECT_TRUE(AP_Mission_PageIO::seekable(480U * 1024U - 512U, 512));
+    EXPECT_TRUE(AP_Mission_PageIO::seekable(INT32_MAX, 0));
+    EXPECT_TRUE(AP_Mission_PageIO::seekable(INT32_MAX - 4U, 4));
+    EXPECT_FALSE(AP_Mission_PageIO::seekable(INT32_MAX - 4U, 5));
+    EXPECT_FALSE(AP_Mission_PageIO::seekable(uint64_t(INT32_MAX) + 1U, 0));
+    EXPECT_FALSE(AP_Mission_PageIO::seekable(UINT32_MAX, 1));
+    EXPECT_FALSE(AP_Mission_PageIO::seekable(uint64_t(4) << 30, 1));
+    EXPECT_FALSE(AP_Mission_PageIO::seekable(10, uint64_t(4) << 30));
+}
+
 TEST(MissionStage, ExtensionAtTheEdgeFitsOneMoreRecordDoesNot)
 {
     constexpr uint32_t AREA = 480U * 1024U;

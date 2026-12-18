@@ -68,6 +68,38 @@ count, non-home records and extensions with the original. Repeat on separate
 copies with a legacy clear and replacement. The upgrade must respect those
 changes and must never revive the previous route.
 
+`mission_storage_downgrade.py` does this against an unmodified reader
+(209b64a354). At 4,368 records both sizes load, downgrade and upgrade
+return the same mission, and a legacy clear or replacement persists. At
+4,369 the older reader loads nothing and the upgrade restores the whole
+mission with no edits, and a legacy replacement persists. **A legacy clear
+of an oversized mission does nothing:** that firmware has an empty mission
+in RAM and saves no change, so the original reappears on upgrade. Clear
+or replace it on firmware which holds it before downgrading.
+
+### Limits
+
+| Limit | Value | Where | Widening needs |
+| --- | --- | --- | --- |
+| Commands including home | 32,767 | `MIS_TOTAL` is `AP_Int16` | a wider parameter and saved count |
+| `MISSION_COUNT` | 65,535 | uint16 on the wire | not the limit: `MIS_TOTAL` is |
+| Partial update range | int16 endpoints | `MISSION_WRITE_PARTIAL_LIST` | a different message |
+| SD area | 480 KiB | `AP_MISSION_PAGED_MAX_KB` | with the above |
+| Records in the area | 4 + 15 n bytes | 32,767 leaves 11 spare | |
+| Table item number | 15 bits (32,767) | entry `item_block` | a new entry format |
+| Table entries | 65,535 | uint16 in the trailer | a new trailer |
+| Journal counts | uint16 | `Journal` | a new journal format |
+| Index lists | 16 items, uint16 indices | `AP_MISSION_INDEX_LIST_MAX` | |
+| File offsets | below INT32_MAX | signed seek, checked before narrowing | |
+
+At 480 KiB 32,767 records fill the area but for 11 bytes, so no extension
+fits; 32,766 with one 12-byte entry and the trailer fit. A 32,768th record,
+an extension that does not fit, a table past 15 bits or 65,535 entries is
+refused before anything is written, and the old mission is untouched
+because a replacement is staged first. `test_stage` tests each boundary.
+Nothing above 32,767 is built. Going beyond needs an authoritative count,
+addressing for large missions and a downgrade policy.
+
 ## Layers
 
 Flight code and the MAVLink protocol code see only `AP_Mission` and
