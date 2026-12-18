@@ -108,39 +108,88 @@ void AP_Mission_Stage::summarise(Summary &s, uint32_t area_size, uint16_t count,
     memcpy(s.trailer, trailer, sizeof(s.trailer));
 }
 
-bool AP_Mission_Stage::finish(uint16_t count, uint16_t flags)
+bool AP_Mission_Stage::finish_begin(uint16_t count, uint16_t flags)
 {
     // flushing records in the wrong place would hide a missing item
     if (!_open || _failed || count == 0 || _next != count || (flags & ~FLAGS_KNOWN) != 0) {
         return false;
     }
-    uint8_t trailer[Table::TRAILER_SIZE] {};
+    memset(_trailer, 0, sizeof(_trailer));
     if (_entries != 0) {
-        Table::pack_trailer(trailer, _entries);
+        Table::pack_trailer(_trailer, _entries);
     }
+    _count = count;
+    _flags = flags;
+    _finish = Finish::RECORDS;
     _open = false;
-    if (!flush_records() || !flush_slots()) {
+    return true;
+}
+
+AP_Mission_Stage::Progress AP_Mission_Stage::finish_step()
+{
+    bool ok = true;
+    switch (_finish) {
+    case Finish::RECORDS:
+        ok = flush_records();
+        _finish = Finish::SLOTS;
+        break;
+    case Finish::SLOTS:
+        ok = flush_slots();
+        _finish = Finish::TRAILER;
+        break;
+    case Finish::TRAILER:
+        // with no extensions the area end is cleared only if records leave room
+        if (has_trailer(_area, _count, _entries)) {
+            ok = _io.write(_area - Table::TRAILER_SIZE, _trailer, sizeof(_trailer));
+        } else {
+            memset(_trailer, 0, sizeof(_trailer));
+        }
+        _finish = Finish::SYNC;
+        break;
+    case Finish::SYNC:
+        ok = _io.sync();
+        _finish = Finish::HEADER;
+        break;
+    case Finish::HEADER: {
+        Summary s;
+        summarise(s, _area, _count, _entries, _flags, _record_crc, _slot_crc, _trailer);
+        Header h {};
+        h.magic = MAGIC;
+        h.format = FORMAT;
+        h.flags = _flags;
+        h.area_size = _area;
+        h.count = _count;
+        h.extensions = _entries;
+        h.image_crc = crc_crc32(0, reinterpret_cast<const uint8_t *>(&s), sizeof(s));
+        h.crc = header_crc(h);
+        ok = _io.write(_area, &h, sizeof(h));
+        _finish = Finish::SYNC_HEADER;
+        break;
+    }
+    case Finish::SYNC_HEADER:
+        ok = _io.sync();
+        _finish = Finish::DONE;
+        break;
+    case Finish::DONE:
+        return Progress::DONE;
+    }
+    if (!ok) {
+        _failed = true;
+        return Progress::FAILED;
+    }
+    return _finish == Finish::DONE ? Progress::DONE : Progress::WORKING;
+}
+
+bool AP_Mission_Stage::finish(uint16_t count, uint16_t flags)
+{
+    if (!finish_begin(count, flags)) {
         return false;
     }
-    // with no extensions the area end is cleared only if records leave room
-    if (has_trailer(_area, count, _entries) && !_io.write(_area - Table::TRAILER_SIZE, trailer, sizeof(trailer))) {
-        return false;
-    }
-    if (!has_trailer(_area, count, _entries)) {
-        memset(trailer, 0, sizeof(trailer));
-    }
-    Summary s;
-    summarise(s, _area, count, _entries, flags, _record_crc, _slot_crc, trailer);
-    Header h {};
-    h.magic = MAGIC;
-    h.format = FORMAT;
-    h.flags = flags;
-    h.area_size = _area;
-    h.count = count;
-    h.extensions = _entries;
-    h.image_crc = crc_crc32(0, reinterpret_cast<const uint8_t *>(&s), sizeof(s));
-    h.crc = header_crc(h);
-    if (!_io.sync() || !_io.write(_area, &h, sizeof(h)) || !_io.sync()) {
+    Progress progress;
+    do {
+        progress = finish_step();
+    } while (progress == Progress::WORKING);
+    if (progress != Progress::DONE) {
         return false;
     }
     // read back what the card holds before anything depends on it
@@ -149,126 +198,229 @@ bool AP_Mission_Stage::finish(uint16_t count, uint16_t flags)
 }
 
 // Read the image in the order the writer's CRCs were taken.
-bool AP_Mission_Stage::read_image(AP_Mission_PageIO &io, uint32_t area_size, uint16_t count, uint16_t extensions,
-                                  uint16_t flags, uint32_t &image_crc)
+AP_Mission_Stage::Status AP_Mission_Stage::Verify::step()
 {
     uint8_t buffer[BUFFER_SIZE];
-    uint32_t record_crc = 0;
-    uint32_t slot_crc = 0;
-    const uint32_t record_bytes = uint32_t(count - 1U) * Table::RECORD_BYTES;
-    for (uint32_t done = 0; done < record_bytes;) {
-        const uint32_t n = MIN(record_bytes - done, BUFFER_SIZE);
-        if (!io.read(record_offset(1) + done, buffer, n)) {
-            return false;
+    switch (_phase) {
+    case Phase::HEADER: {
+        Header h;
+        if (!_io.read(_area, &h, sizeof(h))) {
+            return Status::IO_ERROR;
         }
-        record_crc = crc_crc32(record_crc, buffer, n);
-        done += n;
+        if (h.magic != MAGIC) {
+            return Status::NONE;
+        }
+        if (h.crc != header_crc(h) || h.format != FORMAT || h.area_size != _area || (h.flags & ~FLAGS_KNOWN) != 0 ||
+            h.count == 0 || uint32_t(h.count) > Table::MAX_ITEM + 1U ||
+            record_offset(h.count) + reserved(h.extensions) > _area) {
+            return Status::INVALID;
+        }
+        _info.count = h.count;
+        _info.extensions = h.extensions;
+        _info.flags = h.flags;
+        _image_crc = h.image_crc;
+        _record_crc = 0;
+        _slot_crc = 0;
+        _pos = 0;
+        _phase = Phase::RECORDS;
+        return Status::WORKING;
     }
-    for (uint32_t slot = 0; slot < extensions;) {
-        const uint32_t n = MIN(uint32_t(extensions) - slot, ENTRIES_PER_BUFFER);
-        // slots slot .. slot + n - 1, the highest slot at the lowest address
-        if (!io.read(slot_offset(area_size, slot + n - 1), buffer, n * Table::ENTRY_SIZE)) {
-            return false;
+    case Phase::RECORDS: {
+        const uint32_t bytes = uint32_t(_info.count - 1U) * Table::RECORD_BYTES;
+        if (_pos >= bytes) {
+            _pos = 0;
+            _phase = Phase::SLOTS;
+            return Status::WORKING;
+        }
+        const uint32_t n = MIN(bytes - _pos, BUFFER_SIZE);
+        if (!_io.read(record_offset(1) + _pos, buffer, n)) {
+            return Status::IO_ERROR;
+        }
+        _record_crc = crc_crc32(_record_crc, buffer, n);
+        _pos += n;
+        return Status::WORKING;
+    }
+    case Phase::SLOTS: {
+        if (_pos >= _info.extensions) {
+            _phase = Phase::TRAILER;
+            return Status::WORKING;
+        }
+        const uint32_t n = MIN(uint32_t(_info.extensions) - _pos, ENTRIES_PER_BUFFER);
+        // slots _pos .. _pos + n - 1, the highest slot at the lowest address
+        if (!_io.read(slot_offset(_area, _pos + n - 1), buffer, n * Table::ENTRY_SIZE)) {
+            return Status::IO_ERROR;
         }
         for (uint32_t i = n; i > 0; i--) {
-            slot_crc = crc_crc32(slot_crc, buffer + (i - 1) * Table::ENTRY_SIZE, Table::ENTRY_SIZE);
+            _slot_crc = crc_crc32(_slot_crc, buffer + (i - 1) * Table::ENTRY_SIZE, Table::ENTRY_SIZE);
         }
-        slot += n;
+        _pos += n;
+        return Status::WORKING;
+    }
+    case Phase::TRAILER:
+        break;
     }
     uint8_t trailer[Table::TRAILER_SIZE] {};
-    if (has_trailer(area_size, count, extensions) && !io.read(area_size - Table::TRAILER_SIZE, trailer, sizeof(trailer))) {
-        return false;
+    if (has_trailer(_area, _info.count, _info.extensions) && !_io.read(_area - Table::TRAILER_SIZE, trailer, sizeof(trailer))) {
+        return Status::IO_ERROR;
     }
     Summary s;
-    summarise(s, area_size, count, extensions, flags, record_crc, slot_crc, trailer);
-    image_crc = crc_crc32(0, reinterpret_cast<const uint8_t *>(&s), sizeof(s));
-    return true;
+    summarise(s, _area, _info.count, _info.extensions, _info.flags, _record_crc, _slot_crc, trailer);
+    return crc_crc32(0, reinterpret_cast<const uint8_t *>(&s), sizeof(s)) == _image_crc ? Status::VALID : Status::INVALID;
 }
 
 AP_Mission_Stage::Status AP_Mission_Stage::check(AP_Mission_PageIO &io, uint32_t area_size, Info &info)
 {
-    Header h;
-    if (!io.read(area_size, &h, sizeof(h))) {
-        return Status::IO_ERROR;
+    Verify verify(io, area_size);
+    Status status;
+    do {
+        status = verify.step();
+    } while (status == Status::WORKING);
+    if (status == Status::VALID) {
+        info = verify.info();
     }
-    if (h.magic != MAGIC) {
-        return Status::NONE;
+    return status;
+}
+
+AP_Mission_Stage::Install::Status AP_Mission_Stage::Install::copy(uint32_t start, uint32_t length, Phase next)
+{
+    if (_pos >= length) {
+        _pos = 0;
+        _phase = next;
+        return Status::WORKING;
     }
-    if (h.crc != header_crc(h) || h.format != FORMAT || h.area_size != area_size || (h.flags & ~FLAGS_KNOWN) != 0 ||
-        h.count == 0 || uint32_t(h.count) > Table::MAX_ITEM + 1U ||
-        record_offset(h.count) + reserved(h.extensions) > area_size) {
-        return Status::INVALID;
+    uint8_t buffer[BUFFER_SIZE];
+    const uint32_t n = MIN(length - _pos, BUFFER_SIZE);
+    if (!_stage.read(start + _pos, buffer, n) || !_target.write(start + _pos, buffer, n)) {
+        return fail();
     }
-    uint32_t image_crc;
-    if (!read_image(io, area_size, h.count, h.extensions, h.flags, image_crc)) {
-        return Status::IO_ERROR;
+    _pos += n;
+    return Status::WORKING;
+}
+
+void AP_Mission_Stage::Install::count_saved(bool ok)
+{
+    if (_phase == Phase::COUNT) {
+        _phase = ok ? Phase::COMPAT : Phase::FAILED;
     }
-    if (image_crc != h.image_crc) {
-        return Status::INVALID;
+}
+
+AP_Mission_Stage::Install::Status AP_Mission_Stage::Install::step()
+{
+    const uint32_t area = _target.size();
+    const uint32_t tag = uint32_t(PENDING_TAG) << 16;
+    switch (_phase) {
+    case Phase::FINISH:
+        if (_finishing == nullptr) {
+            _phase = Phase::VERIFY;
+            return Status::WORKING;
+        }
+        switch (_finishing->finish_step()) {
+        case Progress::WORKING:
+            return Status::WORKING;
+        case Progress::DONE:
+            _phase = Phase::VERIFY;
+            return Status::WORKING;
+        case Progress::FAILED:
+            break;
+        }
+        return fail();
+    case Phase::VERIFY:
+        switch (_verify.step()) {
+        case AP_Mission_Stage::Status::WORKING:
+            return Status::WORKING;
+        case AP_Mission_Stage::Status::VALID:
+            _committed = (_verify.info().flags & FLAG_GATE) ? _gate : _normal;
+            _phase = _committed != 0 ? Phase::MARK : Phase::FAILED;
+            return _committed != 0 ? Status::WORKING : Status::FAILED;
+        default:
+            break;
+        }
+        return fail();
+    case Phase::MARK: {
+        uint32_t version;
+        if (!_target.read(0, &version, sizeof(version))) {
+            return fail();
+        }
+        _current = version & 0xFF00FFFFU;
+        if ((version & 0x00FF0000U) == 0) {
+            if (version != _normal && (_gate == 0 || version != _gate)) {
+                return fail();
+            }
+            const uint32_t pending = _current | tag;
+            if (!_target.write(0, &pending, sizeof(pending)) || !_target.flush()) {
+                return fail();
+            }
+        } else if ((version & 0x00FF0000U) != tag || (_current != _normal && (_gate == 0 || _current != _gate))) {
+            return fail();
+        }
+        _pos = 0;
+        _phase = Phase::RECORDS;
+        return Status::WORKING;
     }
-    info.count = h.count;
-    info.extensions = h.extensions;
-    info.flags = h.flags;
-    return Status::VALID;
+    case Phase::RECORDS:
+        return copy(record_offset(1), uint32_t(_verify.info().count - 1U) * Table::RECORD_BYTES, Phase::TAIL);
+    case Phase::TAIL: {
+        // the entries and trailer, or the cleared trailer if there are none
+        const Info &info = _verify.info();
+        _tail = reserved(info.extensions);
+        if (info.extensions == 0 && has_trailer(area, info.count, 0)) {
+            _tail = Table::TRAILER_SIZE;
+        }
+        return copy(area - _tail, _tail, Phase::FLUSH);
+    }
+    case Phase::FLUSH:
+        if (!_target.flush()) {
+            return fail();
+        }
+        _phase = Phase::COUNT;
+        return Status::WORKING;
+    case Phase::COUNT:
+        return Status::NEED_COUNT;
+    case Phase::COMPAT: {
+        // change the compatibility byte while the marker is still set
+        const uint32_t next = _committed | tag;
+        if (next != (_current | tag) && (!_target.write(0, &next, sizeof(next)) || !_target.flush())) {
+            return fail();
+        }
+        _phase = Phase::CLEAR;
+        return Status::WORKING;
+    }
+    case Phase::CLEAR:
+        if (!_target.write(0, &_committed, sizeof(_committed)) || !_target.flush()) {
+            return fail();
+        }
+        _phase = Phase::INVALIDATE;
+        return Status::WORKING;
+    case Phase::INVALIDATE:
+        // the image is used up; failing to say so only leaves a harmless copy
+        invalidate(_stage, area);
+        _phase = Phase::DONE;
+        return Status::DONE;
+    case Phase::DONE:
+        return Status::DONE;
+    case Phase::FAILED:
+        break;
+    }
+    return Status::FAILED;
 }
 
 bool AP_Mission_Stage::install(AP_Mission_PageIO &stage, AP_Mission_Backend &target, CountStore &total,
                                uint32_t normal_version, uint32_t gate_version)
 {
-    const uint32_t area = target.size();
-    Info info;
-    uint32_t version;
-    if (check(stage, area, info) != Status::VALID || !target.read(0, &version, sizeof(version))) {
-        return false;
-    }
-    const uint32_t committed = (info.flags & FLAG_GATE) ? gate_version : normal_version;
-    if (committed == 0) {
-        return false;
-    }
-    const uint32_t tag = uint32_t(PENDING_TAG) << 16;
-    const uint32_t current = version & 0xFF00FFFFU;
-    if ((version & 0x00FF0000U) == 0) {
-        if (version != normal_version && (gate_version == 0 || version != gate_version)) {
+    Install job(stage, target, normal_version, gate_version);
+    for (;;) {
+        switch (job.step()) {
+        case Install::Status::WORKING:
+            break;
+        case Install::Status::NEED_COUNT:
+            job.count_saved(total.save(job.count()));
+            break;
+        case Install::Status::DONE:
+            return true;
+        case Install::Status::FAILED:
             return false;
         }
-        const uint32_t pending = current | tag;
-        if (!target.write(0, &pending, sizeof(uint32_t)) || !target.flush()) {
-            return false;
-        }
-    } else if ((version & 0x00FF0000U) != tag || (current != normal_version && (gate_version == 0 || current != gate_version))) {
-        return false;
     }
-
-    uint8_t buffer[BUFFER_SIZE];
-    const uint32_t record_bytes = uint32_t(info.count - 1U) * Table::RECORD_BYTES;
-    for (uint32_t done = 0; done < record_bytes;) {
-        const uint32_t n = MIN(record_bytes - done, BUFFER_SIZE);
-        if (!stage.read(record_offset(1) + done, buffer, n) || !target.write(record_offset(1) + done, buffer, n)) {
-            return false;
-        }
-        done += n;
-    }
-    // the entries and trailer, or the cleared trailer if there are none
-    uint32_t tail = reserved(info.extensions);
-    if (info.extensions == 0 && has_trailer(area, info.count, 0)) {
-        tail = Table::TRAILER_SIZE;
-    }
-    for (uint32_t done = 0; done < tail;) {
-        const uint32_t n = MIN(tail - done, BUFFER_SIZE);
-        if (!stage.read(area - tail + done, buffer, n) || !target.write(area - tail + done, buffer, n)) {
-            return false;
-        }
-        done += n;
-    }
-    if (!target.flush() || !total.save(info.count)) {
-        return false;
-    }
-    // change the compatibility byte while the marker is still set
-    const uint32_t next = committed | tag;
-    if (next != (current | tag) && (!target.write(0, &next, sizeof(next)) || !target.flush())) {
-        return false;
-    }
-    return target.write(0, &committed, sizeof(committed)) && target.flush();
 }
 
 #endif  // AP_MISSION_ENABLED && AP_MISSION_PAGED_STORAGE && AP_MISSION_ATOMIC_UPLOAD

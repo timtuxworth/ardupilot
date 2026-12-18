@@ -530,6 +530,7 @@ bool install(MemFile &stage, Target &t, uint32_t gate = GATE)
 
 TEST(MissionInstall, CopiesTheImageAndClearsTheMarkerLast)
 {
+    Stage::Info info_unused;
     MemFile stage(AREA);
     Stage writer(stage, AREA);
     const auto items = sample();
@@ -545,9 +546,11 @@ TEST(MissionInstall, CopiesTheImageAndClearsTheMarkerLast)
     uint8_t blocks = 0;
     EXPECT_EQ(Table::Result::FOUND, table.find(1, items[0].record, data, blocks));
     EXPECT_EQ(2, blocks);
-    // repeating it changes nothing
-    ASSERT_TRUE(install(stage, t));
-    EXPECT_TRUE(holds(t, items));
+    // the image is used up: installing again does nothing
+    EXPECT_EQ(Stage::Status::NONE, Stage::check(stage, AREA, info_unused));
+    const auto done_bytes = t.bytes;
+    EXPECT_FALSE(install(stage, t));
+    EXPECT_EQ(done_bytes, t.bytes);
 }
 
 TEST(MissionInstall, ReplacingExtensionsWithNoneClearsTheOldTable)
@@ -578,20 +581,26 @@ TEST(MissionInstall, ReplacingExtensionsWithNoneClearsTheOldTable)
 // cut every operation of an installation, then recover, as a reboot would
 TEST(MissionInstall, EveryCutRecoversAndLegacyNeverSeesAMixture)
 {
-    MemFile stage(AREA);
-    Stage writer(stage, AREA);
     const auto items = sample();
     const auto old_items = old_mission();
-    ASSERT_TRUE(stage_all(writer, items, Stage::FLAG_GATE));
+    // a finished image is used up by installing it, so each run has its own
+    const auto fresh = [&](MemFile &stage) {
+        Stage writer(stage, AREA);
+        return stage_all(writer, items, Stage::FLAG_GATE);
+    };
 
+    MemFile probe_stage(AREA);
+    ASSERT_TRUE(fresh(probe_stage));
     Target probe(AREA);
     fill(probe, old_items);
-    ASSERT_TRUE(install(stage, probe));
+    ASSERT_TRUE(install(probe_stage, probe));
     const uint32_t total = probe.op;
     ASSERT_GT(total, 5U);
     uint32_t recovered_pending = 0;
     for (const bool torn : {false, true}) {
         for (uint32_t cut = 1; cut <= total; cut++) {
+            MemFile stage(AREA);
+            ASSERT_TRUE(fresh(stage));
             Target t(AREA);
             fill(t, old_items);
             (torn ? t.torn_at : t.fail_at) = cut;
@@ -626,7 +635,7 @@ TEST(MissionInstall, EveryCutRecoversAndLegacyNeverSeesAMixture)
                 continue;
             }
             const auto after = t.bytes;
-            ASSERT_TRUE(install(stage, t)) << where;
+            install(stage, t);
             EXPECT_EQ(after, t.bytes) << where;
         }
     }
@@ -693,6 +702,123 @@ TEST(MissionInstall, MarkerRulesAndGateSupport)
     fill(gated, old_mission(), GATE);
     ASSERT_TRUE(install(plain_stage, gated));
     EXPECT_EQ(NORMAL, gated.version());
+}
+
+// run the whole upload completion as the IO thread would: finish the image,
+// verify it and install it, a step at a time
+namespace {
+
+struct Run {
+    bool done;
+    bool counted;
+    uint32_t max_ops;
+};
+
+Run run_steps(MemFile &stage, Stage &writer, Target &t)
+{
+    Stage::Install job(stage, t, NORMAL, GATE, &writer);
+    Run run {false, false, 0};
+    for (;;) {
+        const uint32_t before = stage.op + t.op;
+        const auto status = job.step();
+        run.max_ops = std::max(run.max_ops, stage.op + t.op - before);
+        if (status == Stage::Install::Status::DONE) {
+            run.done = true;
+            return run;
+        }
+        if (status == Stage::Install::Status::FAILED) {
+            return run;
+        }
+        if (status == Stage::Install::Status::NEED_COUNT) {
+            run.counted = true;
+            job.count_saved(t.save(job.count()));
+        }
+    }
+}
+
+}
+
+TEST(MissionInstall, StepsAreBoundedAndFinishTheImageThemselves)
+{
+    MemFile stage(AREA);
+    Stage writer(stage, AREA);
+    const auto items = sample();
+    ASSERT_TRUE(writer.begin());
+    for (size_t i = 0; i < items.size(); i++) {
+        ASSERT_TRUE(writer.add(i + 1, items[i].record, items[i].params, items[i].blocks, items[i].altitude));
+    }
+    Target t(AREA);
+    fill(t, old_mission());
+    // the writer's remaining steps are part of the job
+    ASSERT_TRUE(writer.finish_begin(items.size() + 1, 0));
+    const auto run = run_steps(stage, writer, t);
+    EXPECT_TRUE(run.done);
+    EXPECT_TRUE(run.counted);
+    EXPECT_TRUE(holds(t, items));
+    EXPECT_EQ(NORMAL, t.version());
+    // no step does more than one read, one write and one sync or flush
+    EXPECT_LE(run.max_ops, 3U);
+}
+
+TEST(MissionInstall, StepwiseCutsNeverMixAndRecover)
+{
+    const auto items = sample();
+    const auto old_items = old_mission();
+    MemFile probe(AREA);
+    Stage pw(probe, AREA);
+    ASSERT_TRUE(pw.begin());
+    for (size_t i = 0; i < items.size(); i++) {
+        ASSERT_TRUE(pw.add(i + 1, items[i].record, items[i].params, items[i].blocks, items[i].altitude));
+    }
+    Target pt(AREA);
+    fill(pt, old_items);
+    ASSERT_TRUE(pw.finish_begin(items.size() + 1, Stage::FLAG_GATE));
+    ASSERT_TRUE(run_steps(probe, pw, pt).done);
+    ASSERT_TRUE(holds(pt, items));
+    const uint32_t stage_ops = probe.op;
+    const uint32_t target_ops = pt.op;
+    // cut a stage operation, then a target operation
+    for (const bool in_target : {false, true}) {
+        for (const bool torn : {false, true}) {
+            const uint32_t total = in_target ? target_ops : stage_ops;
+            for (uint32_t cut = 1; cut <= total; cut++) {
+                MemFile stage(AREA);
+                Stage writer(stage, AREA);
+                ASSERT_TRUE(writer.begin());
+                for (size_t i = 0; i < items.size(); i++) {
+                    ASSERT_TRUE(writer.add(i + 1, items[i].record, items[i].params, items[i].blocks, items[i].altitude));
+                }
+                ASSERT_TRUE(writer.finish_begin(items.size() + 1, Stage::FLAG_GATE));
+                // the operations of begin() and the adds are not part of the run
+                stage.op = 0;
+                Target t(AREA);
+                fill(t, old_items);
+                if (in_target) {
+                    (torn ? t.torn_at : t.fail_at) = cut;
+                } else {
+                    (torn ? stage.torn_at : stage.fail_at) = cut;
+                }
+                const auto run = run_steps(stage, writer, t);
+                stage.fail_at = stage.torn_at = 0;
+                t.fail_at = t.torn_at = 0;
+                const std::string where = std::string(in_target ? "target" : "stage") + " cut " + std::to_string(cut) + (torn ? " torn" : "");
+                const uint32_t v = t.version();
+                if (v == NORMAL || v == GATE) {
+                    EXPECT_TRUE(holds(t, old_items) || holds(t, items)) << where;
+                }
+                if (!run.done) {
+                    // a reboot: a pending file completes from a valid image, an
+                    // unfinished image is never used and the file is not pending
+                    if ((v & 0x00FF0000U) != 0) {
+                        ASSERT_TRUE(install(stage, t)) << where;
+                        EXPECT_TRUE(holds(t, items)) << where;
+                    } else {
+                        EXPECT_TRUE(holds(t, old_items) || holds(t, items)) << where;
+                    }
+                }
+            }
+        }
+    }
 }
 
 AP_GTEST_MAIN()

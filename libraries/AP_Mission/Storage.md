@@ -567,6 +567,18 @@ stays unavailable and pending, and no older copy is brought back. An image
 with no marker is an upload that never reached installation and is ignored.
 A mission file resized while an install is pending is not installed.
 
+The install runs on the IO thread, in steps of a few hundred bytes of file
+access within a time slice of about 2 ms (`AP_MISSION_INSTALL_SLICE_US`), because
+doing it in one piece on the calling thread stalls the scheduler for tens of
+seconds on a large mission and resets the board. It reads and writes the mission
+file directly, so the page cache is flushed first and discarded afterwards. The
+mission count is saved by the main thread, which the job waits for. While the
+job runs the mission is unavailable: reads, writes and further uploads fail. The
+final MISSION_ACK is sent when the job ends, an error ACK if it fails or exceeds
+two minutes, and a repeat of the last item meanwhile is ignored. A pending
+install found at boot is started the same way and never delays boot. Streaming
+is used only while disarmed.
+
 Unit tests cut every write, flush and count save of an install, failing or
 tearing it, then recover as a reboot would. At each point a version word
 that unmodified firmware would accept holds the complete old or complete

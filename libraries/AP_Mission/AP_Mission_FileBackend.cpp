@@ -90,6 +90,22 @@ void AP_Mission_FileBackend::add_want(uint32_t number) const
     }
 }
 
+bool AP_Mission_FileBackend::discard()
+{
+    // not while service() has a page in flight
+    WITH_SEMAPHORE(_service_sem);
+    WITH_SEMAPHORE(_sem);
+    if (_pages == nullptr || any_dirty()) {
+        return false;
+    }
+    for (uint8_t i = 0; i < _num_pages; i++) {
+        _pages[i].number = NO_PAGE;
+    }
+    _num_wanted = 0;
+    _readahead = NO_PAGE;
+    return true;
+}
+
 bool AP_Mission_FileBackend::any_dirty() const
 {
     for (uint8_t i = 0; i < _num_pages; i++) {

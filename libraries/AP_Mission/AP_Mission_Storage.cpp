@@ -60,22 +60,22 @@ bool AP_Mission_Storage::Record::unpack_location16(uint16_t &param, uint8_t *loc
 
 bool AP_Mission_Storage::read(uint32_t index, Record &record) const
 {
-    return index < capacity() && be->read(4U + index * sizeof(record), &record, sizeof(record));
+    return !blocked() && index < capacity() && be->read(4U + index * sizeof(record), &record, sizeof(record));
 }
 
 bool AP_Mission_Storage::write(uint32_t index, const Record &record)
 {
-    return index < capacity() && be->write(4U + index * sizeof(record), &record, sizeof(record));
+    return !blocked() && index < capacity() && be->write(4U + index * sizeof(record), &record, sizeof(record));
 }
 
 bool AP_Mission_Storage::read_version(uint32_t &version) const
 {
-    return be->read(0, &version, sizeof(version));
+    return !blocked() && be->read(0, &version, sizeof(version));
 }
 
 bool AP_Mission_Storage::set_version(uint32_t version)
 {
-    if (!be->write(0, &version, sizeof(version))) {
+    if (blocked() || !be->write(0, &version, sizeof(version))) {
         return false;
     }
 #if AP_MISSION_PAGED_STORAGE
@@ -170,6 +170,9 @@ void AP_Mission_Storage::io_service()
     }
     const uint32_t now_ms = AP_HAL::millis();
     paged->service(now_ms);
+#if AP_MISSION_ATOMIC_UPLOAD
+    install_step();
+#endif // AP_MISSION_ATOMIC_UPLOAD
 
     if (paged->io_failed() != failed_reported) {
         failed_reported = paged->io_failed();

@@ -163,6 +163,13 @@ void AP_Mission::init()
 #if AP_MISSION_ATOMIC_UPLOAD
     available = available && _storage.recover(_cmd_total);
 #endif
+#if AP_MISSION_PAGED_STORAGE && AP_MISSION_ATOMIC_UPLOAD
+    if (_storage.installing()) {
+        // recovery runs on the IO thread: the mission is unavailable until
+        // install_update() collects it
+        GCS_SEND_TEXT(MAV_SEVERITY_INFO, "Mission install resuming");
+    }
+#endif // AP_MISSION_PAGED_STORAGE && AP_MISSION_ATOMIC_UPLOAD
     _commands_max = available && check_eeprom_version() ? _storage.capacity() : 0;
     _index.reset();
 #if AP_SDCARD_STORAGE_ENABLED
@@ -4008,6 +4015,15 @@ bool AP_Mission::cmd_has_location(const uint16_t command)
 // index more commands, for as long as the time budget allows
 void AP_Mission::index_update()
 {
+#if AP_MISSION_PAGED_STORAGE && AP_MISSION_ATOMIC_UPLOAD
+    if (_storage.installing()) {
+        // a protocol waiting for an upload's end collects its result itself
+        if (!_install_upload) {
+            install_update();
+        }
+        return;
+    }
+#endif // AP_MISSION_PAGED_STORAGE && AP_MISSION_ATOMIC_UPLOAD
     if (!index_pending()) {
         return;
     }

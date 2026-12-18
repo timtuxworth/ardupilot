@@ -43,7 +43,8 @@ bool AP_Mission::begin_upload(uint16_t count, bool partial)
 #if AP_MISSION_PAGED_STORAGE
     // A replacement of a paged SD mission streams to a staged file. A
     // partial one copies the items it does not change from the old file.
-    if (count >= 1 && _storage.stage_begin()) {
+    // Installing takes the IO thread a while, so only with the vehicle disarmed.
+    if (count >= 1 && !hal.util->get_soft_armed() && _storage.stage_begin()) {
         upload_limit = count + unsigned(partial && count < _commands_max);
         upload_size = partial ? count : 0;
         upload_existing = count;
@@ -138,22 +139,23 @@ bool AP_Mission::commit_upload()
 {
     WITH_SEMAPHORE(_rsem);
 #if AP_MISSION_PAGED_STORAGE
-    // the items after a partial update are unchanged
-    const bool streamed = _storage.staging();
-    if (streamed && !stage_existing(upload_size)) {
-        cancel_upload();
+    if (_storage.installing()) {
         return false;
     }
-#else
-    const bool streamed = false;
-#endif // AP_MISSION_PAGED_STORAGE
-    if (streamed ? !_storage.stage_commit(upload_size, _cmd_total) : (!upload || !_storage.commit(upload, upload_size, _cmd_total))) {
-        uint32_t version;
-        if (!_storage.read_version(version) || !AP_Mission_Storage::committed(version)) {
-            _commands_max = 0;
-            _cmd_total.set(0);
-            GCS_SEND_TEXT(MAV_SEVERITY_ERROR, "Mission commit failed, reboot required");
+    // the items after a partial update are unchanged
+    const bool streamed = _storage.staging();
+    if (streamed) {
+        // the IO thread installs the image: install_finish() reports the end
+        if (!stage_existing(upload_size) || !_storage.stage_commit_start(upload_size)) {
+            cancel_upload();
+            return false;
         }
+        _install_upload = true;
+        return true;
+    }
+#endif // AP_MISSION_PAGED_STORAGE
+    if (!upload || !_storage.commit(upload, upload_size, _cmd_total)) {
+        commit_failed();
         return false;
     }
     _storage.load_extensions(upload_size);
@@ -161,6 +163,58 @@ bool AP_Mission::commit_upload()
     _last_change_time_ms = AP_HAL::millis();
     return true;
 }
+
+void AP_Mission::commit_failed()
+{
+    uint32_t version;
+    if (!_storage.read_version(version) || !AP_Mission_Storage::committed(version)) {
+        _commands_max = 0;
+        _cmd_total.set(0);
+        GCS_SEND_TEXT(MAV_SEVERITY_ERROR, "Mission commit failed, reboot required");
+    }
+}
+
+#if AP_MISSION_PAGED_STORAGE
+// Main thread: collect the result of an install the IO thread is running,
+// from an upload or from recovery after a reset.
+AP_Mission::InstallResult AP_Mission::install_update()
+{
+    WITH_SEMAPHORE(_rsem);
+    if (!_storage.installing()) {
+        return InstallResult::NONE;
+    }
+    switch (_storage.install_poll(_cmd_total)) {
+    case AP_Mission_Storage::InstallState::NONE:
+        return InstallResult::NONE;
+    case AP_Mission_Storage::InstallState::RUNNING:
+    case AP_Mission_Storage::InstallState::NEED_COUNT:
+        return InstallResult::RUNNING;
+    case AP_Mission_Storage::InstallState::FAILED:
+        if (_install_upload) {
+            cancel_upload();
+            commit_failed();
+        } else {
+            GCS_SEND_TEXT(MAV_SEVERITY_ERROR, "Mission install incomplete, re-upload required");
+        }
+        _install_upload = false;
+        return InstallResult::FAILED;
+    case AP_Mission_Storage::InstallState::DONE:
+        break;
+    }
+    _commands_max = _storage.capacity();
+#if AP_SDCARD_STORAGE_ENABLED
+    _failed_sdcard_storage = false;
+#endif // AP_SDCARD_STORAGE_ENABLED
+    _storage.load_extensions(_cmd_total);
+    _index.reset();
+    _last_change_time_ms = AP_HAL::millis();
+    if (_install_upload) {
+        cancel_upload();
+    }
+    _install_upload = false;
+    return InstallResult::DONE;
+}
+#endif // AP_MISSION_PAGED_STORAGE
 
 bool AP_Mission_Storage::sync()
 {
@@ -264,28 +318,102 @@ bool AP_Mission_Storage::publish(const Journal &header, const uint8_t *data, AP_
 }
 
 #if AP_MISSION_PAGED_STORAGE
-namespace {
-class TotalStore final : public AP_Mission_Stage::CountStore {
-public:
-    explicit TotalStore(AP_Int16 &total) : _total(total) {}
-    bool save(uint16_t count) override { return save_count(_total, count); }
-private:
-    AP_Int16 &_total;
-};
-}
-
-bool AP_Mission_Storage::install_staged(AP_Mission_PageIO &stage, AP_Int16 &total)
+// Start the install job. It runs on the IO thread, which touches only the
+// mission file and the staged file. The main thread saves the count when the
+// job asks and takes the result, in install_poll().
+bool AP_Mission_Storage::install_start(AP_Mission_PageIO &stage, AP_Mission_Stage *finishing)
 {
-    if (paged == nullptr) {
+    if (paged == nullptr || job != nullptr) {
         return false;
     }
-    TotalStore store(total);
 #if APM_BUILD_TYPE(APM_BUILD_ArduPlane)
     const uint32_t gate = GATE_VERSION;
 #else
     const uint32_t gate = 0;
 #endif
-    return AP_Mission_Stage::install(stage, *paged, store, AP_MISSION_EEPROM_VERSION, gate);
+    // anything cached which has not been written would be overwritten
+    if (!paged->flush()) {
+        return false;
+    }
+    auto *file = NEW_NOTHROW AP_Mission_PageBackend(*page_io, size_bytes());
+    auto *install = NEW_NOTHROW AP_Mission_Stage::Install(stage, *file, AP_MISSION_EEPROM_VERSION, gate, finishing);
+    if (file == nullptr || install == nullptr) {
+        delete install;
+        delete file;
+        return false;
+    }
+    WITH_SEMAPHORE(job_sem);
+    direct = file;
+    job = install;
+    job_state = InstallState::RUNNING;
+    return true;
+}
+
+// IO thread
+void AP_Mission_Storage::install_step()
+{
+    WITH_SEMAPHORE(job_sem);
+    if (job == nullptr || job_state != InstallState::RUNNING) {
+        return;
+    }
+    const uint32_t start_us = AP_HAL::micros();
+    // a few ms at a time, and a step count which also ends the loop on a clock which stands still
+    for (uint8_t steps = 0; steps < 200 && AP_HAL::micros() - start_us < AP_MISSION_INSTALL_SLICE_US; steps++) {
+        switch (job->step()) {
+        case AP_Mission_Stage::Install::Status::WORKING:
+            continue;
+        case AP_Mission_Stage::Install::Status::NEED_COUNT:
+            job_state = InstallState::NEED_COUNT;
+            return;
+        case AP_Mission_Stage::Install::Status::DONE:
+            job_state = InstallState::DONE;
+            return;
+        case AP_Mission_Stage::Install::Status::FAILED:
+            job_state = InstallState::FAILED;
+            return;
+        }
+    }
+}
+
+// main thread
+AP_Mission_Storage::InstallState AP_Mission_Storage::install_poll(AP_Int16 &total)
+{
+    uint16_t count = 0;
+    {
+        WITH_SEMAPHORE(job_sem);
+        if (job == nullptr) {
+            return InstallState::NONE;
+        }
+        if (job_state == InstallState::NEED_COUNT) {
+            count = job->count();
+        } else if (job_state == InstallState::RUNNING) {
+            return InstallState::RUNNING;
+        }
+    }
+    if (count != 0) {
+        // saved without holding the job: the IO thread waits for the answer
+        const bool ok = save_count(total, count);
+        WITH_SEMAPHORE(job_sem);
+        job->count_saved(ok);
+        job_state = InstallState::RUNNING;
+        return InstallState::RUNNING;
+    }
+    // finished: the file was changed behind the cache
+    WITH_SEMAPHORE(job_sem);
+    const InstallState result = job_state;
+    const bool ok = result == InstallState::DONE;
+    if (!paged->discard() && ok) {
+        job_state = InstallState::FAILED;
+    }
+    delete job;
+    delete direct;
+    job = nullptr;
+    direct = nullptr;
+    if (stager == nullptr) {
+        delete stage_io;
+        stage_io = nullptr;
+    }
+    return job_state;
 }
 #endif // AP_MISSION_PAGED_STORAGE
 
@@ -323,17 +451,20 @@ bool AP_Mission_Storage::stage_item(uint16_t index, const Record &record, const 
     return stager->add(index, record.bytes, reinterpret_cast<const uint8_t *>(extension), blocks, altitude_bits);
 }
 
-bool AP_Mission_Storage::stage_commit(uint16_t count, AP_Int16 &total)
+bool AP_Mission_Storage::stage_commit_start(uint16_t count)
 {
-    if (stager == nullptr || !stager->finish(count, stage_flags) || !install_staged(*stage_io, total)) {
+    if (stager == nullptr || job != nullptr || !stager->finish_begin(count, stage_flags)) {
         return false;
     }
-    AP_Mission_Stage::invalidate(*stage_io, size_bytes());
-    return true;
+    return install_start(*stage_io, stager);
 }
 
 void AP_Mission_Storage::stage_cancel()
 {
+    if (job != nullptr) {
+        // the job is using them
+        return;
+    }
     delete stager;
     delete stage_io;
     stager = nullptr;
@@ -352,15 +483,20 @@ bool AP_Mission_Storage::recover(AP_Int16 &total)
     const uint8_t tag = version >> 16;
 #if AP_MISSION_PAGED_STORAGE
     if (tag == AP_Mission_Stage::PENDING_TAG) {
-        // A staged install is repeated from its image, or the mission stays
+        // A staged install is repeated from its image on the IO thread, with
+        // the mission unavailable meanwhile. With no valid image it stays
         // unavailable and pending: no older copy is brought back.
-        AP_Mission_FilePageIO stage;
-        if (!on_sd || !stage.open(AP_MISSION_SDCARD_FILENAME ".new", false) || !install_staged(stage, total)) {
-            GCS_SEND_TEXT(MAV_SEVERITY_ERROR, "Mission install incomplete, re-upload required");
-            return false;
+        auto *io = NEW_NOTHROW AP_Mission_FilePageIO;
+        if (io != nullptr && on_sd && io->open(AP_MISSION_SDCARD_FILENAME ".new", false)) {
+            stage_io = io;
+            if (install_start(*io, nullptr)) {
+                return false;
+            }
+            stage_io = nullptr;
         }
-        AP_Mission_Stage::invalidate(stage, size_bytes());
-        return true;
+        delete io;
+        GCS_SEND_TEXT(MAV_SEVERITY_ERROR, "Mission install incomplete, re-upload required");
+        return false;
     }
 #endif // AP_MISSION_PAGED_STORAGE
     if (tag == IN_PLACE && !on_sd) {

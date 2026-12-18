@@ -42,6 +42,7 @@ public:
         INVALID,  // a header is present but it or the image does not verify
         IO_ERROR,
         VALID,
+        WORKING,  // a step of Verify which is not finished
     };
 
     struct Info {
@@ -61,13 +62,65 @@ public:
         virtual bool save(uint16_t count) = 0;
     };
 
-    // Copy a verified image into the mission file. normal_version and
-    // gate_version are the committed version words, gate_version being 0
-    // where the build cannot run a gated mission. The marker is set first,
-    // kept while records and entries are copied and the count is saved, and
-    // cleared last, so a repeat after any interruption gives the same result.
-    // False if the image is not valid for this file: the file is then left
-    // as it was, or pending if it already was.
+    // Verify an image a bounded amount at a time. check() runs it to the end.
+    class Verify {
+    public:
+        Verify(AP_Mission_PageIO &io, uint32_t area_size) :
+            _io(io), _area(area_size), _phase(Phase::HEADER)
+        {}
+        Status step();
+        const Info &info() const { return _info; }
+    private:
+        enum class Phase : uint8_t { HEADER, RECORDS, SLOTS, TRAILER };
+        AP_Mission_PageIO &_io;
+        uint32_t _area;
+        Phase _phase;
+        uint32_t _pos;
+        uint32_t _record_crc;
+        uint32_t _slot_crc;
+        uint32_t _image_crc;
+        Info _info;
+    };
+
+    // Copy an image into the mission file a bounded amount at a time, so
+    // the IO thread can run it. normal_version and gate_version are the
+    // committed version words, gate_version being 0 where the build cannot
+    // run a gated mission. With a stage writer it first completes the image.
+    // The image is verified, the marker set on the old version word and kept
+    // while records and entries are copied. The count is saved by the
+    // caller (NEED_COUNT, then count_saved()) and the marker cleared last,
+    // so a repeat after any interruption gives the same result. FAILED
+    // leaves the file as it was, or pending if it already was.
+    class Install {
+    public:
+        enum class Status : uint8_t { WORKING, NEED_COUNT, DONE, FAILED };
+        Install(AP_Mission_PageIO &stage, AP_Mission_Backend &target, uint32_t normal_version, uint32_t gate_version,
+                AP_Mission_Stage *finishing = nullptr) :
+            _stage(stage), _target(target), _verify(stage, target.size()), _finishing(finishing),
+            _normal(normal_version), _gate(gate_version), _pos(0), _phase(Phase::FINISH)
+        {}
+        Status step();
+        // the count to save when step() reports NEED_COUNT
+        uint16_t count() const { return _verify.info().count; }
+        void count_saved(bool ok);
+    private:
+        enum class Phase : uint8_t { FINISH, VERIFY, MARK, RECORDS, TAIL, FLUSH, COUNT, COMPAT, CLEAR, INVALIDATE, DONE, FAILED };
+        AP_Mission_PageIO &_stage;
+        AP_Mission_Backend &_target;
+        Verify _verify;
+        AP_Mission_Stage *_finishing;
+        uint32_t _normal;
+        uint32_t _gate;
+        uint32_t _committed;
+        uint32_t _current;
+        uint32_t _pos;
+        uint32_t _tail;
+        Phase _phase;
+        Status fail() { _phase = Phase::FAILED; return Status::FAILED; }
+        Status copy(uint32_t start, uint32_t length, Phase next);
+    };
+
+    // the same synchronously, saving the count through total
     static bool install(AP_Mission_PageIO &stage, AP_Mission_Backend &target, CountStore &total,
                         uint32_t normal_version, uint32_t gate_version);
 
@@ -90,6 +143,11 @@ public:
     // complete the image for count items including home, then verify it
     // by reading it back
     bool finish(uint16_t count, uint16_t flags);
+
+    // the same a bounded amount at a time, without the read back
+    enum class Progress : uint8_t { WORKING, DONE, FAILED };
+    bool finish_begin(uint16_t count, uint16_t flags);
+    Progress finish_step();
 
     // make a staged image unusable, best effort
     static bool invalidate(AP_Mission_PageIO &io, uint32_t area_size);
@@ -151,6 +209,11 @@ private:
     uint16_t _slot_len;
     bool _open;
     bool _failed;
+    enum class Finish : uint8_t { RECORDS, SLOTS, TRAILER, SYNC, HEADER, SYNC_HEADER, DONE };
+    Finish _finish;
+    uint16_t _count;
+    uint16_t _flags;
+    uint8_t _trailer[AP_Mission_Table::TRAILER_SIZE];
     uint8_t _records[BUFFER_SIZE];
     // slot s of the buffer is held at ENTRIES_PER_BUFFER - 1 - s, so the
     // buffer is in address order
@@ -158,12 +221,24 @@ private:
 
     bool flush_records();
     bool flush_slots();
-    bool write_trailer(uint16_t count, uint8_t *trailer);
     static void summarise(Summary &s, uint32_t area_size, uint16_t count, uint16_t extensions, uint16_t flags,
                           uint32_t record_crc, uint32_t slot_crc, const uint8_t *trailer);
     static uint16_t header_crc(const Header &h);
-    static bool read_image(AP_Mission_PageIO &io, uint32_t area_size, uint16_t count, uint16_t extensions,
-                           uint16_t flags, uint32_t &image_crc);
+};
+
+// the mission file itself, read and written directly by the IO thread
+class AP_Mission_PageBackend final : public AP_Mission_Backend {
+public:
+    AP_Mission_PageBackend(AP_Mission_PageIO &io, uint32_t size) :
+        _io(io), _size(size)
+    {}
+    uint32_t size() const override { return _size; }
+    bool read(uint32_t offset, void *dst, size_t n) const override { return _io.read(offset, dst, n); }
+    bool write(uint32_t offset, const void *src, size_t n) override { return _io.write(offset, src, n); }
+    bool flush() override { return _io.sync(); }
+private:
+    AP_Mission_PageIO &_io;
+    uint32_t _size;
 };
 
 #endif  // AP_MISSION_ENABLED && AP_MISSION_PAGED_STORAGE && AP_MISSION_ATOMIC_UPLOAD
