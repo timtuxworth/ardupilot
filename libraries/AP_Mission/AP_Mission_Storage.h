@@ -88,6 +88,15 @@ public:
 #if AP_MISSION_PAGED_STORAGE
     // copy a verified staged image into the paged mission file
     bool install_staged(AP_Mission_PageIO &stage, AP_Int16 &total);
+
+    // Stream a full replacement of a paged SD mission into the staged file.
+    // Only one at a time; items must arrive in order from 1.
+    bool stage_begin();
+    bool stage_item(uint16_t index, const Record &record, const Extension *extension, uint32_t altitude_bits);
+    // finish, verify and install the image; the count includes home
+    bool stage_commit(uint16_t count, AP_Int16 &total);
+    void stage_cancel();
+    bool staging() const { return stager != nullptr; }
 #endif // AP_MISSION_PAGED_STORAGE
     // Only Plane SITL can execute a gate. A legacy reader must not skip it.
     static constexpr uint32_t GATE_VERSION = AP_MISSION_EEPROM_VERSION | (1U << 24);
@@ -147,6 +156,11 @@ private:
     uint32_t reported_misses;
     uint32_t last_change_ms;
     bool failed_reported;
+#if AP_MISSION_ATOMIC_UPLOAD
+    AP_Mission_Stage *stager;
+    class AP_Mission_FilePageIO *stage_io;
+    uint16_t stage_flags;
+#endif // AP_MISSION_ATOMIC_UPLOAD
     bool prepare_file(AP_Mission_FilePageIO &io, uint32_t size, uint16_t count);
 #endif // AP_MISSION_PAGED_STORAGE
 };

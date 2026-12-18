@@ -217,8 +217,10 @@ def barrier_cuts(binary, directory, sd_kb, flash=False):
     original = [HOME, (TIME, 8.75, -210.5), (TURNS, 2.5, 375.5)]
     replacement = [HOME, (TIME, 260.25, 110.5), EXAMPLES[0], EXAMPLES[1]]
     launch = functools.partial(boot, binary, directory, flash=flash)
-    # The internal HAL also persists MIS_TOTAL for SD missions.
-    cuts = [(1, original), (2, replacement)] if sd_kb else [
+    # The internal HAL also persists MIS_TOTAL for SD missions. A paged file
+    # is installed from a staged image, whose only barrier is MIS_TOTAL
+    # with the pending marker set, so a reboot completes the replacement.
+    cuts = [(1, replacement)] if sd_kb > 64 else [(1, original), (2, replacement)] if sd_kb else [
         (3, original), (4, replacement), (5, replacement), (6, replacement), (7, replacement)]
     with launch() as link:
         transfer(link, original)
