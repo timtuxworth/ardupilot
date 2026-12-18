@@ -409,6 +409,11 @@ bool AP_Mission::clear()
     if (hal.util->get_soft_armed() && _flags.state == MISSION_RUNNING) {
         return false;
     }
+#if AP_MISSION_PAGED_STORAGE && AP_MISSION_ATOMIC_UPLOAD
+    if (_storage.staging()) {
+        return false;
+    }
+#endif // AP_MISSION_PAGED_STORAGE && AP_MISSION_ATOMIC_UPLOAD
 
 #if AP_MISSION_ATOMIC_UPLOAD && APM_BUILD_TYPE(APM_BUILD_ArduPlane)
     // Clear a gated mission through the publisher so subsequent ordinary
@@ -445,6 +450,11 @@ bool AP_Mission::clear()
 void AP_Mission::truncate(uint16_t index)
 {
     WITH_SEMAPHORE(_rsem);
+#if AP_MISSION_PAGED_STORAGE && AP_MISSION_ATOMIC_UPLOAD
+    if (_storage.staging()) {
+        return;
+    }
+#endif // AP_MISSION_PAGED_STORAGE && AP_MISSION_ATOMIC_UPLOAD
     if ((unsigned)_cmd_total > index) {
 #if AP_MISSION_EXTENSIONS_ENABLED
         _storage.truncate(index);
@@ -1266,6 +1276,12 @@ bool AP_Mission::write_cmd_to_storage(uint16_t index, const Mission_Command& cmd
     if (index >= num_commands_max()) {
         return false;
     }
+#if AP_MISSION_PAGED_STORAGE && AP_MISSION_ATOMIC_UPLOAD
+    // a staged replacement would overwrite this edit, which would be acknowledged
+    if (index != 0 && _storage.staging()) {
+        return false;
+    }
+#endif // AP_MISSION_PAGED_STORAGE && AP_MISSION_ATOMIC_UPLOAD
 
     // an indexed command is being replaced: remember what it was
     const IndexReader reader {*this};

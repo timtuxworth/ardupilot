@@ -538,8 +538,18 @@ A mission file resized while an install is pending is not installed.
 Unit tests cut every write, flush and count save of an install, failing or
 tearing it, then recover as a reboot would. At each point a version word
 that unmodified firmware would accept holds the complete old or complete
-new mission with its count. Not yet wired into upload, and reads during an
-install are not yet served from the image.
+new mission with its count.
+
+A full MISSION_COUNT upload to a paged SD file streams through this path;
+partial updates and small SD files keep the RAM image and redo file. While
+a stream is open, item writes, clear and truncate are refused so an
+acknowledged edit cannot be overwritten by the install (home, which the
+image does not hold, is still written). The install runs in the upload
+handler and holds the mission semaphore, so reads are not served from the
+image during it and replacement is intended for the disarmed vehicle until
+the delay is measured. The staged file stays at the final size of the area.
+At a staged install the only `hal.storage` barrier is the `MIS_TOTAL`
+save, after which a reboot completes the replacement.
 
 **When internal storage cannot hold a journal, recovery may require a
 re-upload.** Marker 254 and a zero count are persisted before overwriting

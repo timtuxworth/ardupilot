@@ -33,9 +33,21 @@ bool AP_Mission_Storage::committed(uint32_t version)
 bool AP_Mission::begin_upload(uint16_t count, bool partial)
 {
     WITH_SEMAPHORE(_rsem);
-    if (upload != nullptr || !_commands_max || count > _commands_max) {
+    if (upload != nullptr || !_commands_max || count > _commands_max
+#if AP_MISSION_PAGED_STORAGE
+        || _storage.staging()
+#endif // AP_MISSION_PAGED_STORAGE
+        ) {
         return false;
     }
+#if AP_MISSION_PAGED_STORAGE
+    // A full replacement of a paged SD mission streams to a staged file.
+    if (!partial && count >= 1 && _storage.stage_begin()) {
+        upload_limit = count;
+        upload_size = 0;
+        return true;
+    }
+#endif // AP_MISSION_PAGED_STORAGE
     upload_limit = count + unsigned(partial && count < _commands_max);
     upload = NEW_NOTHROW AP_Mission_Storage::Item[MAX(1U, upload_limit)];
     if (upload == nullptr) {
@@ -55,6 +67,21 @@ bool AP_Mission::begin_upload(uint16_t count, bool partial)
 bool AP_Mission::stage_cmd(const Mission_Command &cmd)
 {
     const uint16_t i = cmd.index;
+#if AP_MISSION_PAGED_STORAGE
+    if (_storage.staging()) {
+        if (i != upload_size || i >= upload_limit) {
+            return false;
+        }
+        if (i != 0) {
+            const auto record = pack_record(cmd);
+            if (!_storage.stage_item(i, record, cmd.has_extension ? &cmd.extension : nullptr, cmd.wire_altitude_bits())) {
+                return false;
+            }
+        }
+        upload_size++;
+        return true;
+    }
+#endif // AP_MISSION_PAGED_STORAGE
     if (!upload || i > upload_size || i >= upload_limit) {
         return false;
     }
@@ -75,6 +102,9 @@ bool AP_Mission::stage_cmd(const Mission_Command &cmd)
 
 void AP_Mission::cancel_upload()
 {
+#if AP_MISSION_PAGED_STORAGE
+    _storage.stage_cancel();
+#endif // AP_MISSION_PAGED_STORAGE
     delete[] upload;
     upload = nullptr;
     upload_size = 0;
@@ -83,7 +113,12 @@ void AP_Mission::cancel_upload()
 bool AP_Mission::commit_upload()
 {
     WITH_SEMAPHORE(_rsem);
-    if (!upload || !_storage.commit(upload, upload_size, _cmd_total)) {
+#if AP_MISSION_PAGED_STORAGE
+    const bool streamed = _storage.staging();
+#else
+    const bool streamed = false;
+#endif // AP_MISSION_PAGED_STORAGE
+    if (streamed ? !_storage.stage_commit(upload_size, _cmd_total) : (!upload || !_storage.commit(upload, upload_size, _cmd_total))) {
         uint32_t version;
         if (!_storage.read_version(version) || !AP_Mission_Storage::committed(version)) {
             _commands_max = 0;
@@ -224,6 +259,57 @@ bool AP_Mission_Storage::install_staged(AP_Mission_PageIO &stage, AP_Int16 &tota
     return AP_Mission_Stage::install(stage, *paged, store, AP_MISSION_EEPROM_VERSION, gate);
 }
 #endif // AP_MISSION_PAGED_STORAGE
+
+bool AP_Mission_Storage::stage_begin()
+{
+    if (paged == nullptr || !on_sd || stager != nullptr) {
+        return false;
+    }
+    auto *io = NEW_NOTHROW AP_Mission_FilePageIO;
+    if (io == nullptr || !io->open(AP_MISSION_SDCARD_FILENAME ".new", true)) {
+        delete io;
+        return false;
+    }
+    auto *stage = NEW_NOTHROW AP_Mission_Stage(*io, size_bytes());
+    if (stage == nullptr || !stage->begin()) {
+        delete stage;
+        delete io;
+        return false;
+    }
+    stage_io = io;
+    stager = stage;
+    stage_flags = 0;
+    return true;
+}
+
+bool AP_Mission_Storage::stage_item(uint16_t index, const Record &record, const Extension *extension, uint32_t altitude_bits)
+{
+    if (stager == nullptr || (extension != nullptr && !extension->valid(record.id(), EXTENSION_VERSION))) {
+        return false;
+    }
+    if (record.id() == MAV_CMD_CONDITION_GATE) {
+        stage_flags |= AP_Mission_Stage::FLAG_GATE;
+    }
+    const uint8_t blocks = extension != nullptr ? extension->required_blocks(record.id()) : 0;
+    return stager->add(index, record.bytes, reinterpret_cast<const uint8_t *>(extension), blocks, altitude_bits);
+}
+
+bool AP_Mission_Storage::stage_commit(uint16_t count, AP_Int16 &total)
+{
+    if (stager == nullptr || !stager->finish(count, stage_flags) || !install_staged(*stage_io, total)) {
+        return false;
+    }
+    AP_Mission_Stage::invalidate(*stage_io, size_bytes());
+    return true;
+}
+
+void AP_Mission_Storage::stage_cancel()
+{
+    delete stager;
+    delete stage_io;
+    stager = nullptr;
+    stage_io = nullptr;
+}
 
 bool AP_Mission_Storage::recover(AP_Int16 &total)
 {

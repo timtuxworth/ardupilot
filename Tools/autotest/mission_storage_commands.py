@@ -119,12 +119,15 @@ def exercise(old, new, sd_kb, instance):
             check(link, kept)
         gated = [*PRECISE, GATE]
         # The internal barrier follows the compatibility-byte change,
-        # before clearing the pending marker. SD also persists MIS_TOTAL.
-        with boot(new, directory, cut_after=2 if sd_kb else 7) as link:
+        # before clearing the pending marker. A small SD file also persists
+        # MIS_TOTAL first. A staged install has one barrier, MIS_TOTAL,
+        # with the pending marker still set.
+        barrier = 1 if sd_kb > 64 else 2 if sd_kb else 7
+        with boot(new, directory, cut_after=barrier) as link:
             upload(link, gated, cut=True)
         with boot(new, directory) as link:
             check(link, gated)
-        with boot(new, directory, cut_after=2 if sd_kb else 7) as link:
+        with boot(new, directory, cut_after=barrier) as link:
             upload(link, PRECISE, cut=True)
         with boot(new, directory) as link:
             check(link, PRECISE)
