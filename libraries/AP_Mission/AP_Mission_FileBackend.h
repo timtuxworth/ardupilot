@@ -33,6 +33,11 @@ public:
     virtual bool read(uint32_t offset, void *dst, uint32_t n) = 0;
     virtual bool write(uint32_t offset, const void *src, uint32_t n) = 0;
     virtual bool sync() = 0;
+
+    // true if a range can be addressed by the signed 32-bit file seek
+    static bool seekable(uint64_t offset, uint64_t n) {
+        return offset <= INT32_MAX && n <= INT32_MAX - offset;
+    }
 };
 
 class AP_Mission_FileBackend final : public AP_Mission_Backend {

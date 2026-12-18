@@ -47,13 +47,13 @@ bool AP_Mission_FilePageIO::extend(uint32_t size, const AP_Mission_Backend *pref
 
 bool AP_Mission_FilePageIO::read(uint32_t offset, void *dst, uint32_t n)
 {
-    return AP::FS().lseek(_fd, offset, SEEK_SET) == int32_t(offset) &&
+    return seekable(offset, n) && AP::FS().lseek(_fd, offset, SEEK_SET) == int32_t(offset) &&
            AP::FS().read(_fd, dst, n) == int32_t(n);
 }
 
 bool AP_Mission_FilePageIO::write(uint32_t offset, const void *src, uint32_t n)
 {
-    return AP::FS().lseek(_fd, offset, SEEK_SET) == int32_t(offset) &&
+    return seekable(offset, n) && AP::FS().lseek(_fd, offset, SEEK_SET) == int32_t(offset) &&
            AP::FS().write(_fd, src, n) == int32_t(n);
 }
 
