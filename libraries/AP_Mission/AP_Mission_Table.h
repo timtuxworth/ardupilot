@@ -29,10 +29,12 @@
   Entry slot 0 is next to the trailer, and higher slots are at lower
   addresses, in increasing (item, block) order. Lookup is a binary
   search. The table is changed one slot at a time, with the entry count
-  written last, so the entries a reader can see are always in order and
-  an unrelated entry is never lost. An interrupted change can leave a
-  duplicate, which lookup tolerates by using the first entry whose check
-  passes.
+  written last, so the entries a reader can see are always in order. If
+  a write fails, other items keep their entries. If a write is torn, as in
+  a power loss, a damaged slot can hide other entries from the search
+  until the table is next rewritten, but no item ever reads a wrong value.
+  An interrupted change can leave a duplicate, which lookup tolerates by
+  using the first entry whose check passes.
  */
 
 #include "AP_Mission_config.h"
