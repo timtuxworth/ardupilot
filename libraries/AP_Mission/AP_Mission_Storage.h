@@ -5,6 +5,7 @@
 #include "AP_Mission_Table.h"
 #if AP_MISSION_PAGED_STORAGE
 #include "AP_Mission_FileBackend.h"
+#include "AP_Mission_Stage.h"
 #endif // AP_MISSION_PAGED_STORAGE
 
 // Keep the original header, home record and record stride on internal storage.
@@ -84,6 +85,10 @@ public:
     };
     bool commit(const Item *items, uint16_t count, AP_Int16 &total);
     bool recover(AP_Int16 &total);
+#if AP_MISSION_PAGED_STORAGE
+    // copy a verified staged image into the paged mission file
+    bool install_staged(AP_Mission_PageIO &stage, AP_Int16 &total);
+#endif // AP_MISSION_PAGED_STORAGE
     // Only Plane SITL can execute a gate. A legacy reader must not skip it.
     static constexpr uint32_t GATE_VERSION = AP_MISSION_EEPROM_VERSION | (1U << 24);
     static bool committed(uint32_t version);

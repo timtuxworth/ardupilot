@@ -4,6 +4,7 @@
 #include <AP_Mission/AP_Mission_Stage.h>
 
 #include <random>
+#include <string>
 #include <string.h>
 #include <vector>
 
@@ -385,6 +386,247 @@ TEST(MissionStage, RandomisedHeadersNeverValidate)
             EXPECT_EQ(0, memcmp(&file.bytes[AREA], &good.bytes[AREA], 32));
         }
     }
+}
+
+namespace {
+
+// The mission file being replaced, with a shared count of operations which
+// can be cut, and the saved mission count.
+class Target : public AP_Mission_Backend, public Stage::CountStore {
+public:
+    explicit Target(uint32_t area) : bytes(area, 0xEE) {}
+    uint32_t size() const override { return bytes.size(); }
+    bool read(uint32_t offset, void *dst, size_t n) const override {
+        memcpy(dst, &bytes[offset], n);
+        return true;
+    }
+    bool write(uint32_t offset, const void *src, size_t n) override {
+        if (++op == fail_at) {
+            return false;
+        }
+        const size_t kept = op == torn_at ? n / 2 : n;
+        memcpy(&bytes[offset], src, kept);
+        return kept == n;
+    }
+    bool flush() override { return ++op != fail_at && op != torn_at; }
+    bool save(uint16_t c) override {
+        if (++op == fail_at || op == torn_at) {
+            return false;
+        }
+        count = c;
+        return true;
+    }
+    uint32_t version() const { uint32_t v; memcpy(&v, &bytes[0], 4); return v; }
+    std::vector<uint8_t> bytes;
+    uint16_t count = 0;
+    uint32_t op = 0;
+    uint32_t fail_at = 0;
+    uint32_t torn_at = 0;
+};
+
+constexpr uint32_t NORMAL = 0x65AE;
+constexpr uint32_t GATE = NORMAL | (1U << 24);
+constexpr uint32_t AREA = 1000;
+
+// a mission file holding items, as a committed upload would leave it
+void fill(Target &t, const std::vector<Item> &items, uint32_t version = NORMAL)
+{
+    const auto image = reference(AREA, items);
+    memcpy(&t.bytes[4], &image[4], AREA - 4);
+    memcpy(&t.bytes[0], &version, 4);
+    t.count = items.size() + 1;
+}
+
+// everything a mission is made of: records, entries and the trailer
+bool holds(const Target &t, const std::vector<Item> &items)
+{
+    const auto image = reference(AREA, items);
+    uint16_t entries = 0;
+    for (const auto &item : items) {
+        entries += item.blocks + (item.altitude != 0);
+    }
+    const uint32_t end = 4 + 15 * (items.size() + 1);
+    return t.count == items.size() + 1 && memcmp(&t.bytes[19], &image[19], end - 19) == 0 &&
+           (entries == 0 || memcmp(&t.bytes[AREA - 8 - 12 * entries], &image[AREA - 8 - 12 * entries], 8 + 12 * entries) == 0);
+}
+
+std::vector<Item> old_mission()
+{
+    return {make_item(21, 1, 0x41000000), make_item(22, 2, 0), make_item(23, 0, 0), make_item(24, 0, 0), make_item(25, 1, 0), make_item(26, 0, 0x42000000), make_item(27, 0, 0)};
+}
+
+bool install(MemFile &stage, Target &t, uint32_t gate = GATE)
+{
+    return Stage::install(stage, t, t, NORMAL, gate);
+}
+
+}
+
+TEST(MissionInstall, CopiesTheImageAndClearsTheMarkerLast)
+{
+    MemFile stage(AREA);
+    Stage writer(stage, AREA);
+    const auto items = sample();
+    ASSERT_TRUE(stage_all(writer, items));
+    Target t(AREA);
+    fill(t, old_mission());
+    ASSERT_TRUE(install(stage, t));
+    EXPECT_EQ(NORMAL, t.version());
+    EXPECT_TRUE(holds(t, items));
+    Table table(t);
+    ASSERT_TRUE(table.load(4 + 15 * (items.size() + 1)));
+    uint8_t data[16] {};
+    uint8_t blocks = 0;
+    EXPECT_EQ(Table::Result::FOUND, table.find(1, items[0].record, data, blocks));
+    EXPECT_EQ(2, blocks);
+    // repeating it changes nothing
+    ASSERT_TRUE(install(stage, t));
+    EXPECT_TRUE(holds(t, items));
+}
+
+TEST(MissionInstall, ReplacingExtensionsWithNoneClearsTheOldTable)
+{
+    MemFile stage(AREA);
+    Stage writer(stage, AREA);
+    std::vector<Item> plain;
+    for (uint16_t i = 1; i <= 5; i++) {
+        plain.push_back(make_item(i, 0, 0));
+    }
+    ASSERT_TRUE(stage_all(writer, plain));
+    Target t(AREA);
+    fill(t, old_mission());
+    {
+        Table before(t);
+        ASSERT_TRUE(before.load(4 + 15 * 8));
+        ASSERT_GT(before.entries(), 0);
+    }
+    ASSERT_TRUE(install(stage, t));
+    Table after(t);
+    ASSERT_TRUE(after.load(4 + 15 * 6));
+    EXPECT_EQ(0, after.entries());
+    // the table stays usable and truncation finds nothing stale
+    EXPECT_TRUE(after.truncate(3));
+    EXPECT_EQ(0, after.entries());
+}
+
+// cut every operation of an installation, then recover, as a reboot would
+TEST(MissionInstall, EveryCutRecoversAndLegacyNeverSeesAMixture)
+{
+    MemFile stage(AREA);
+    Stage writer(stage, AREA);
+    const auto items = sample();
+    const auto old_items = old_mission();
+    ASSERT_TRUE(stage_all(writer, items, Stage::FLAG_GATE));
+
+    Target probe(AREA);
+    fill(probe, old_items);
+    ASSERT_TRUE(install(stage, probe));
+    const uint32_t total = probe.op;
+    ASSERT_GT(total, 5U);
+    uint32_t recovered_pending = 0;
+    for (const bool torn : {false, true}) {
+        for (uint32_t cut = 1; cut <= total; cut++) {
+            Target t(AREA);
+            fill(t, old_items);
+            (torn ? t.torn_at : t.fail_at) = cut;
+            const bool done = install(stage, t);
+            t.fail_at = t.torn_at = 0;
+            const std::string where = "cut " + std::to_string(cut) + (torn ? " torn" : "");
+
+            // what unmodified firmware would load: only a plain version word
+            const uint32_t v = t.version();
+            const bool legacy_reads = v == NORMAL || v == GATE;
+            if (legacy_reads) {
+                EXPECT_TRUE(holds(t, old_items) || holds(t, items)) << where;
+            } else {
+                EXPECT_FALSE(done) << where;
+                EXPECT_NE(0U, v & 0x00FF0000U) << where;
+            }
+            if (!done && !holds(t, old_items)) {
+                recovered_pending++;
+            }
+            // the reboot: a pending file completes, anything else is left alone
+            if ((v & 0x00FF0000U) != 0) {
+                ASSERT_TRUE(install(stage, t)) << where;
+                recovered_pending++;
+            }
+            EXPECT_TRUE(holds(t, items) || (cut == 1 && holds(t, old_items))) << where;
+            // a gated image ends with the gated version word
+            if (holds(t, items)) {
+                EXPECT_EQ(GATE, t.version()) << where;
+            }
+            // a mission which is complete is not changed by recovering again
+            if (!holds(t, items)) {
+                continue;
+            }
+            const auto after = t.bytes;
+            ASSERT_TRUE(install(stage, t)) << where;
+            EXPECT_EQ(after, t.bytes) << where;
+        }
+    }
+    EXPECT_GT(recovered_pending, 0U);
+}
+
+TEST(MissionInstall, PendingWithoutAValidImageStaysPendingAndUntouched)
+{
+    MemFile stage(AREA);
+    Stage writer(stage, AREA);
+    ASSERT_TRUE(stage_all(writer, sample()));
+    Target t(AREA);
+    fill(t, old_mission(), NORMAL | (uint32_t(Stage::PENDING_TAG) << 16));
+    const auto before = t.bytes;
+    const auto count = t.count;
+    for (int broken = 0; broken < 4; broken++) {
+        MemFile bad = stage;
+        switch (broken) {
+        case 0: bad.bytes[AREA + 2] ^= 1; break;   // header
+        case 1: bad.bytes[30] ^= 1; break;         // image
+        case 2: memset(&bad.bytes[AREA], 0, 32); break;  // invalidated
+        case 3: bad.fail_reads = true; break;
+        }
+        EXPECT_FALSE(install(bad, t)) << broken;
+        EXPECT_EQ(before, t.bytes) << broken;
+        EXPECT_EQ(count, t.count) << broken;
+    }
+    // an image for another area size is not this file's
+    MemFile other(AREA + 8);
+    Stage writer2(other, AREA + 8);
+    ASSERT_TRUE(stage_all(writer2, sample()));
+    EXPECT_FALSE(install(other, t));
+    EXPECT_EQ(before, t.bytes);
+}
+
+TEST(MissionInstall, MarkerRulesAndGateSupport)
+{
+    MemFile stage(AREA);
+    Stage writer(stage, AREA);
+    ASSERT_TRUE(stage_all(writer, sample(), Stage::FLAG_GATE));
+    // a build which cannot run a gated mission does not touch the file
+    Target t(AREA);
+    fill(t, old_mission());
+    const auto before = t.bytes;
+    EXPECT_FALSE(install(stage, t, 0));
+    EXPECT_EQ(before, t.bytes);
+    // another marker means another transaction: do not take it over
+    for (const uint32_t tag : {1U, 100U, 252U, 254U, 255U}) {
+        Target other(AREA);
+        fill(other, old_mission(), NORMAL | (tag << 16));
+        const auto snapshot = other.bytes;
+        EXPECT_FALSE(install(stage, other)) << tag;
+        EXPECT_EQ(snapshot, other.bytes) << tag;
+    }
+    // an unknown version word is not replaced
+    Target odd(AREA);
+    fill(odd, old_mission(), 0x1234);
+    EXPECT_FALSE(install(stage, odd));
+    // a valid image installed over a gated file clears the gate when it has none
+    MemFile plain_stage(AREA);
+    Stage plain(plain_stage, AREA);
+    ASSERT_TRUE(stage_all(plain, sample()));
+    Target gated(AREA);
+    fill(gated, old_mission(), GATE);
+    ASSERT_TRUE(install(plain_stage, gated));
+    EXPECT_EQ(NORMAL, gated.version());
 }
 
 AP_GTEST_MAIN()

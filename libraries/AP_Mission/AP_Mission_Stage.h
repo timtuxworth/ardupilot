@@ -50,6 +50,27 @@ public:
         uint16_t flags;
     };
 
+    // Marker in byte two of the version word while an image is being copied
+    // into the mission file. Only SD files use it; other readers and
+    // earlier builds reject a word carrying any marker.
+    static constexpr uint8_t PENDING_TAG = 253;
+
+    // where the saved mission count is kept
+    class CountStore {
+    public:
+        virtual bool save(uint16_t count) = 0;
+    };
+
+    // Copy a verified image into the mission file. normal_version and
+    // gate_version are the committed version words, gate_version being 0
+    // where the build cannot run a gated mission. The marker is set first,
+    // kept while records and entries are copied and the count is saved, and
+    // cleared last, so a repeat after any interruption gives the same result.
+    // False if the image is not valid for this file: the file is then left
+    // as it was, or pending if it already was.
+    static bool install(AP_Mission_PageIO &stage, AP_Mission_Backend &target, CountStore &total,
+                        uint32_t normal_version, uint32_t gate_version);
+
     AP_Mission_Stage(AP_Mission_PageIO &io, uint32_t area_size) :
         _io(io), _area(area_size)
     {}
@@ -66,6 +87,9 @@ public:
     // complete the image for count items including home, then verify it
     // by reading it back
     bool finish(uint16_t count, uint16_t flags);
+
+    // make a staged image unusable, best effort
+    static bool invalidate(AP_Mission_PageIO &io, uint32_t area_size);
 
     // validate the staged image of an area
     static Status check(AP_Mission_PageIO &io, uint32_t area_size, Info &info);

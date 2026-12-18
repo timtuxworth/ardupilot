@@ -489,9 +489,9 @@ Byte two of the version word holds the pending marker. When adding the
 first gate or removing the last, the publisher changes byte three while
 the pending marker remains set and flushes before clearing the marker.
 Recovery derives the target header from the reconstructed records.
-A zero pending marker means committed. Values 1 through 253 locate a
+A zero pending marker means committed. Values 1 through 252 locate a
 redo journal in 64-byte units from the start of internal mission storage.
-255 selects `mission.stg.redo`. The marker is the commit point for these
+253 is a staged SD install (below). 255 selects `mission.stg.redo`. The marker is the commit point for these
 journalled updates. Recovery replays the new mission even if the sender
 never saw an ACK. A missing or invalid journal leaves storage unavailable.
 Legacy firmware clears a pending mission on downgrade. Recover on new
@@ -507,6 +507,39 @@ the journal before persisting the marker, flushes records before saving
 MIS_TOTAL, then flushes the normal version before acknowledging. Replaying
 the same journal is safe if recovery itself is interrupted. Leftover
 journal data is ignored once the normal version is durable.
+
+### Staged install of a large SD mission
+
+A paged SD mission (above 64 KiB) is replaced through a second file,
+`mission.stg.new`, laid out exactly like the finished mission file with a
+32-byte header after the area (`AP_Mission_Stage.h` defines the fields).
+Items are written to their final places as they arrive, so RAM is two
+512-byte buffers whatever the size. The header is written last and the
+image is used only after reading it back verifies its CRCs. Records and
+table entries arrive interleaved, so each has its own running CRC32 and
+the image CRC covers those, the count, the flags and the trailer.
+
+Installing copies the verified image into `mission.stg`. Marker 253,
+used only for this, is set first on the old version word, flushed, and kept
+while the records and entries are copied, the mission count is saved and
+verified, and the compatibility byte is changed. It is cleared last, so
+older firmware rejects the mission until it is complete. The staged version
+word is never copied over the marker. With no extensions the trailer is
+written as zeros where there is room, so an old table cannot reappear.
+
+Marker 255 still selects `mission.stg.redo` for small SD files, and 253 never
+reads it: recovery follows exactly the transaction the marker names. At boot
+a pending 253 with a valid image repeats the install, which gives the same
+result however often it was interrupted. With no valid image the mission
+stays unavailable and pending, and no older copy is brought back. An image
+with no marker is an upload that never reached installation and is ignored.
+A mission file resized while an install is pending is not installed.
+
+Unit tests cut every write, flush and count save of an install, failing or
+tearing it, then recover as a reboot would. At each point a version word
+that unmodified firmware would accept holds the complete old or complete
+new mission with its count. Not yet wired into upload, and reads during an
+install are not yet served from the image.
 
 **When internal storage cannot hold a journal, recovery may require a
 re-upload.** Marker 254 and a zero count are persisted before overwriting
