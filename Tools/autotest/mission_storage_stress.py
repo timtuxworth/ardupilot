@@ -190,6 +190,78 @@ def torn_writes(binary, directory, sd_kb, legacy):
     print("Passed pre-commit, 7 redo cuts and repeat reboot", flush=True)
 
 
+def staged_recovery(binary, directory, legacy):
+    # A paged file is replaced from a staged image with the pending marker
+    # set. Cut the copy at its record, entry and trailer boundaries.
+    mission = Path(directory) / "mission.stg"
+    staged = Path(directory) / "mission.stg.new"
+    params = Path(directory) / "eeprom.bin"
+    before = [HOME, (TIME, 8.75, -210.5), (TURNS, 2.5, 375.5)]
+    after = [HOME, (TIME, 260.25, -110.5), before[2]]
+    with boot(binary, directory) as link:
+        transfer(link, before)
+    old = mission.read_bytes()
+    old_params = params.read_bytes()
+    end = len(old)
+    with boot(binary, directory, cut_after=1) as link:
+        transfer(link, after, expect_cut=True)
+    # the files as the cut left them: copied, with the marker still set
+    new = mission.read_bytes()
+    new_params = params.read_bytes()
+    stage_image = staged.read_bytes()
+    with boot(binary, directory) as link:
+        verify(link, after)
+    start = 4 + 15
+    if old[end-8:end-4] != b"MTB1" or old[start] != TIME or old[start+1] != 8 or new[start+1] != 4:
+        raise RuntimeError("Unexpected SITL storage layout")
+    # the cut left a complete staged image and a pending marker
+    image = bytearray(old)
+    image[2] = 253
+    states = [(start, 0), (start, 2), (start, 15), (end-20, 7), (end-20, 12), (end-8, 5), (end-8, 8)]
+    for offset, size in states:
+        image[offset:offset+size] = new[offset:offset+size]
+        mission.write_bytes(image)
+        staged.write_bytes(stage_image)
+        params.write_bytes(old_params)
+        with boot(binary, directory) as link:
+            verify(link, after)
+        if mission.read_bytes()[:4] != old[:4]:
+            raise RuntimeError("Recovery did not publish the version")
+    with boot(binary, directory) as link:
+        verify(link, after)
+    print("Passed 7 staged install cuts and repeat reboot", flush=True)
+    # No valid image: unavailable and still pending, for older firmware too
+    for damage in range(4):
+        image = bytearray(old)
+        image[2] = 253
+        mission.write_bytes(image)
+        params.write_bytes(new_params)
+        bad = bytearray(stage_image)
+        if damage == 0:
+            bad[len(old) + 2] ^= 1
+        elif damage == 1:
+            bad[start + 3] ^= 1
+        elif damage == 2:
+            bad[len(old):] = bytes(32)
+        if damage == 3:
+            staged.unlink()
+        else:
+            staged.write_bytes(bad)
+        with boot(binary, directory) as link:
+            if download(link) not in ([], [HOME]):
+                raise RuntimeError("Installed from a damaged staged image")
+        if mission.read_bytes()[:4] != bytes(image[:4]):
+            raise RuntimeError("Unavailable mission lost its pending marker")
+        if legacy:
+            with boot(legacy, directory) as link:
+                if download(link) not in ([], [HOME]):
+                    raise RuntimeError("Legacy reader loaded a pending mission")
+        with boot(binary, directory) as link:
+            transfer(link, before)
+            verify(link, before)
+    print("Passed pending marker with a damaged or missing staged image", flush=True)
+
+
 def full_internal(binary, directory):
     # No second copy fits. Legacy firmware must never see a mixture.
     path = Path(directory) / "eeprom.bin"
@@ -444,7 +516,10 @@ def main():
                 continue
             edit(binary, directory, args.seed, args.steps)
             interruption(binary, directory)
-            torn_writes(binary, directory, sd_kb, args.legacy.resolve() if args.legacy else None)
+            if sd_kb > 64:
+                staged_recovery(binary, directory, args.legacy.resolve() if args.legacy else None)
+            else:
+                torn_writes(binary, directory, sd_kb, args.legacy.resolve() if args.legacy else None)
             if not sd_kb:
                 full_internal(binary, directory)
 

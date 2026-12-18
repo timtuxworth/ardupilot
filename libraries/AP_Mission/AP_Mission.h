@@ -970,6 +970,10 @@ private:
     AP_Mission_Storage::Item *upload;
     uint16_t upload_size;
     uint16_t upload_limit;
+    // a streamed upload: items in the file when it began, and whether it is partial
+    uint16_t upload_existing;
+    bool upload_partial;
+    bool stage_existing(uint16_t index);
 #endif
 
     static bool stored_in_location(uint16_t id);

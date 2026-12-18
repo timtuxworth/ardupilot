@@ -97,6 +97,8 @@ public:
     bool stage_commit(uint16_t count, AP_Int16 &total);
     void stage_cancel();
     bool staging() const { return stager != nullptr; }
+    // the next item the staged image expects
+    uint16_t staged_next() const { return stager != nullptr ? stager->next() : 0; }
 #endif // AP_MISSION_PAGED_STORAGE
     // Only Plane SITL can execute a gate. A legacy reader must not skip it.
     static constexpr uint32_t GATE_VERSION = AP_MISSION_EEPROM_VERSION | (1U << 24);
