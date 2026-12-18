@@ -572,8 +572,13 @@ tearing it, then recover as a reboot would. At each point a version word
 that unmodified firmware would accept holds the complete old or complete
 new mission with its count.
 
-A full MISSION_COUNT upload to a paged SD file streams through this path;
-partial updates and small SD files keep the RAM image and redo file. While
+A full MISSION_COUNT upload to a paged SD file streams through this path,
+and so does a partial update: the unchanged items before, between and after
+the changed range are copied from `mission.stg` with their entries as the new
+items arrive, so RAM is the same however large the mission is. A partial
+update still writes the whole image, so its cost grows with the mission;
+a delta journal for small edits waits for measurements. Small SD files and
+internal storage keep the RAM image and redo file. While
 a stream is open, item writes, clear and truncate are refused so an
 acknowledged edit cannot be overwritten by the install (home, which the
 image does not hold, is still written). The install runs in the upload

@@ -84,6 +84,9 @@ public:
     // holds blocks * 8 bytes. Nothing is written if the item does not fit.
     bool add(uint16_t index, const uint8_t *record, const uint8_t *params, uint8_t blocks, uint32_t altitude_bits);
 
+    // the index the next add() must have
+    uint16_t next() const { return _next; }
+
     // complete the image for count items including home, then verify it
     // by reading it back
     bool finish(uint16_t count, uint16_t flags);

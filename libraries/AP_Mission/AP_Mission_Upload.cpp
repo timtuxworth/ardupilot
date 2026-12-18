@@ -41,10 +41,13 @@ bool AP_Mission::begin_upload(uint16_t count, bool partial)
         return false;
     }
 #if AP_MISSION_PAGED_STORAGE
-    // A full replacement of a paged SD mission streams to a staged file.
-    if (!partial && count >= 1 && _storage.stage_begin()) {
-        upload_limit = count;
-        upload_size = 0;
+    // A replacement of a paged SD mission streams to a staged file. A
+    // partial one copies the items it does not change from the old file.
+    if (count >= 1 && _storage.stage_begin()) {
+        upload_limit = count + unsigned(partial && count < _commands_max);
+        upload_size = partial ? count : 0;
+        upload_existing = count;
+        upload_partial = partial;
         return true;
     }
 #endif // AP_MISSION_PAGED_STORAGE
@@ -69,16 +72,20 @@ bool AP_Mission::stage_cmd(const Mission_Command &cmd)
     const uint16_t i = cmd.index;
 #if AP_MISSION_PAGED_STORAGE
     if (_storage.staging()) {
-        if (i != upload_size || i >= upload_limit) {
+        if (i >= upload_limit || (upload_partial ? i > upload_size : i != upload_size)) {
             return false;
         }
         if (i != 0) {
+            // items before this one which the upload does not change
             const auto record = pack_record(cmd);
-            if (!_storage.stage_item(i, record, cmd.has_extension ? &cmd.extension : nullptr, cmd.wire_altitude_bits())) {
+            if (!stage_existing(i) ||
+                !_storage.stage_item(i, record, cmd.has_extension ? &cmd.extension : nullptr, cmd.wire_altitude_bits())) {
                 return false;
             }
         }
-        upload_size++;
+        if (i == upload_size) {
+            upload_size++;
+        }
         return true;
     }
 #endif // AP_MISSION_PAGED_STORAGE
@@ -100,6 +107,23 @@ bool AP_Mission::stage_cmd(const Mission_Command &cmd)
     return true;
 }
 
+// copy unchanged items from the mission file up to, not including, index
+bool AP_Mission::stage_existing(uint16_t index)
+{
+    for (uint16_t i = _storage.staged_next(); i < index; i++) {
+        AP_Mission_Storage::Record record;
+        AP_Mission_Storage::Extension value;
+        bool precise;
+        uint32_t altitude_bits;
+        if (i >= upload_existing || !_storage.read(i, record) ||
+            !_storage.read_extension(i, record, value, precise, altitude_bits) ||
+            !_storage.stage_item(i, record, precise ? &value : nullptr, altitude_bits)) {
+            return false;
+        }
+    }
+    return _storage.staged_next() == index;
+}
+
 void AP_Mission::cancel_upload()
 {
 #if AP_MISSION_PAGED_STORAGE
@@ -114,7 +138,12 @@ bool AP_Mission::commit_upload()
 {
     WITH_SEMAPHORE(_rsem);
 #if AP_MISSION_PAGED_STORAGE
+    // the items after a partial update are unchanged
     const bool streamed = _storage.staging();
+    if (streamed && !stage_existing(upload_size)) {
+        cancel_upload();
+        return false;
+    }
 #else
     const bool streamed = false;
 #endif // AP_MISSION_PAGED_STORAGE
