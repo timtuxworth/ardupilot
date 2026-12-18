@@ -411,8 +411,13 @@ its base record, never a mixture: a block that does not match the blocks
 beside it is not used. An unreadable trailer is not the same as an empty
 table. The table is then unknown, reads report an error and every change
 to it (and every item write that could change it) fails until a reload
-succeeds, so entries of other items are never lost. The transaction
-guarantees below apply to the staged upload path.
+succeeds, so entries of other items are not lost.
+
+When a table write fails, other items keep their entries. When one is torn
+(a power loss mid-entry), the damaged slot can hide other entries from the
+search until the table is next rewritten. An item then reads its base
+value, never a wrong one. Only the staged upload path below recovers a
+complete old or new table.
 
 The table replaces an earlier prototype layout (an 18-byte `LTR1` footer
 with a whole-mission CRC-32) that never shipped. A mission saved in that
