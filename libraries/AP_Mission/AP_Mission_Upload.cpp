@@ -190,6 +190,7 @@ AP_Mission::InstallResult AP_Mission::install_update()
     case AP_Mission_Storage::InstallState::NEED_COUNT:
         return InstallResult::RUNNING;
     case AP_Mission_Storage::InstallState::FAILED:
+        GCS_SEND_TEXT(MAV_SEVERITY_ERROR, "Mission install failed in step %u", unsigned(_storage.install_failed_phase()));
         if (_install_upload) {
             cancel_upload();
             commit_failed();
@@ -282,7 +283,16 @@ static bool save_count(AP_Int16 &total, uint16_t count)
 {
     total.set(count);
     total.save_sync(true, false);
-    return hal.storage->sync() && total.load() && total.get() == count;
+    // only SITL storage can be told to flush: elsewhere the write is queued
+    // and flushed by the storage thread, ahead of the SD syncs which follow
+#if CONFIG_HAL_BOARD == HAL_BOARD_SITL
+    if (!hal.storage->sync()) {
+        return false;
+    }
+#else
+    hal.storage->sync();
+#endif // CONFIG_HAL_BOARD == HAL_BOARD_SITL
+    return total.load() && total.get() == count;
 }
 
 bool AP_Mission_Storage::publish(const Journal &header, const uint8_t *data, AP_Int16 &total)
@@ -402,8 +412,10 @@ AP_Mission_Storage::InstallState AP_Mission_Storage::install_poll(AP_Int16 &tota
     WITH_SEMAPHORE(job_sem);
     const InstallState result = job_state;
     const bool ok = result == InstallState::DONE;
+    failed_phase = job->phase();
     if (!paged->discard() && ok) {
         job_state = InstallState::FAILED;
+        failed_phase = 100;
     }
     delete job;
     delete direct;

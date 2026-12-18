@@ -308,6 +308,9 @@ AP_Mission_Stage::Install::Status AP_Mission_Stage::Install::step()
 {
     const uint32_t area = _target.size();
     const uint32_t tag = uint32_t(PENDING_TAG) << 16;
+    if (_phase != Phase::FAILED) {
+        _last = _phase;
+    }
     switch (_phase) {
     case Phase::FINISH:
         if (_finishing == nullptr) {

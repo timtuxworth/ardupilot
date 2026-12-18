@@ -103,6 +103,8 @@ public:
         // the count to save when step() reports NEED_COUNT
         uint16_t count() const { return _verify.info().count; }
         void count_saved(bool ok);
+        // the phase the last step ran, for reporting a failure
+        uint8_t phase() const { return uint8_t(_last); }
     private:
         enum class Phase : uint8_t { FINISH, VERIFY, MARK, RECORDS, TAIL, FLUSH, COUNT, COMPAT, CLEAR, INVALIDATE, DONE, FAILED };
         AP_Mission_PageIO &_stage;
@@ -116,6 +118,7 @@ public:
         uint32_t _pos;
         uint32_t _tail;
         Phase _phase;
+        Phase _last;
         Status fail() { _phase = Phase::FAILED; return Status::FAILED; }
         Status copy(uint32_t start, uint32_t length, Phase next);
     };
