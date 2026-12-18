@@ -45,9 +45,28 @@ the mission but not its extension values. A new file is seeded from the
 internal area, where extensions sit at a different place than in the
 file, so an item that used them reads back with its base values. Writing
 the mission again restores them. Returning to the previous setting finds
-the original mission and its extensions intact. A size of 64 KiB or less
-is one byte short of 64 KiB, as before, so earlier firmware finds the
-table where it expects it.
+the original mission and its extensions intact. At `BRD_SD_MISSION=64`, the file area
+remains 65,535 bytes so earlier readers find the table at the same offset.
+
+### Downgrading with a large SD mission
+
+Legacy firmware at `9e50c6f53f` and `85c7498257` uses at most 65,535 bytes
+of `mission.stg`. After the four-byte header, at most 4,368 complete
+15-byte records fit, including home. If the saved count exceeds that
+capacity, these readers set the active count to zero in RAM. They do not
+execute a shortened route. Back up the mission before downgrading. To use
+it on older firmware, upload a compatible mission within that reader's
+capacity.
+
+This is an accepted downgrade limitation. The paged backend supports up
+to 32,767 records including home at 480 KiB without extensions. The legacy
+reader's ceiling imposes no requirement to cap future SD mission sizes.
+
+Verify 4,368 and 4,369 records at both 65 and 480 KiB. With the same card
+and setting, downgrade and upgrade without edits, then compare the saved
+count, non-home records and extensions with the original. Repeat on separate
+copies with a legacy clear and replacement. The upgrade must respect those
+changes and must never revive the previous route.
 
 ## Layers
 
