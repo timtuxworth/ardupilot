@@ -5,12 +5,16 @@
 #include <AP_Vehicle/AP_Vehicle_Type.h>
 #include <AP_Filesystem/AP_Filesystem.h>
 #include <AP_Math/crc.h>
+#if AP_MISSION_PAGED_STORAGE
+#include "AP_Mission_FilePageIO.h"
+#endif // AP_MISSION_PAGED_STORAGE
 #include <GCS_MAVLink/GCS.h>
 
 extern const AP_HAL::HAL& hal;
 
 // Byte two marks pending writes. Legacy firmware rejects an
-// unfinished installation. Values 1..253 locate an internal redo journal.
+// unfinished installation. Values 1..252 locate an internal redo journal;
+// 253 is a staged SD install (AP_Mission_Stage).
 static constexpr uint8_t IN_PLACE = 254;
 static constexpr uint8_t SD_FILE = 255;
 static constexpr uint32_t ALIGNMENT = 64;
@@ -195,6 +199,32 @@ bool AP_Mission_Storage::publish(const Journal &header, const uint8_t *data, AP_
     return set_version(target) && sync();
 }
 
+#if AP_MISSION_PAGED_STORAGE
+namespace {
+class TotalStore final : public AP_Mission_Stage::CountStore {
+public:
+    explicit TotalStore(AP_Int16 &total) : _total(total) {}
+    bool save(uint16_t count) override { return save_count(_total, count); }
+private:
+    AP_Int16 &_total;
+};
+}
+
+bool AP_Mission_Storage::install_staged(AP_Mission_PageIO &stage, AP_Int16 &total)
+{
+    if (paged == nullptr) {
+        return false;
+    }
+    TotalStore store(total);
+#if APM_BUILD_TYPE(APM_BUILD_ArduPlane)
+    const uint32_t gate = GATE_VERSION;
+#else
+    const uint32_t gate = 0;
+#endif
+    return AP_Mission_Stage::install(stage, *paged, store, AP_MISSION_EEPROM_VERSION, gate);
+}
+#endif // AP_MISSION_PAGED_STORAGE
+
 bool AP_Mission_Storage::recover(AP_Int16 &total)
 {
     uint32_t version;
@@ -205,6 +235,19 @@ bool AP_Mission_Storage::recover(AP_Int16 &total)
         return true;
     }
     const uint8_t tag = version >> 16;
+#if AP_MISSION_PAGED_STORAGE
+    if (tag == AP_Mission_Stage::PENDING_TAG) {
+        // A staged install is repeated from its image, or the mission stays
+        // unavailable and pending: no older copy is brought back.
+        AP_Mission_FilePageIO stage;
+        if (!on_sd || !stage.open(AP_MISSION_SDCARD_FILENAME ".new", false) || !install_staged(stage, total)) {
+            GCS_SEND_TEXT(MAV_SEVERITY_ERROR, "Mission install incomplete, re-upload required");
+            return false;
+        }
+        AP_Mission_Stage::invalidate(stage, size_bytes());
+        return true;
+    }
+#endif // AP_MISSION_PAGED_STORAGE
     if (tag == IN_PLACE && !on_sd) {
         GCS_SEND_TEXT(MAV_SEVERITY_ERROR, "Mission interrupted, re-upload required");
         return save_count(total, 0) && set_version(AP_MISSION_EEPROM_VERSION) && sync();

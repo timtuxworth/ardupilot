@@ -8,9 +8,14 @@
 
 using Table = AP_Mission_Table;
 
-bool AP_Mission_Stage::begin()
+bool AP_Mission_Stage::invalidate(AP_Mission_PageIO &io, uint32_t area_size)
 {
     const uint8_t blank[HEADER_SIZE] {};
+    return io.write(area_size, blank, sizeof(blank)) && io.sync();
+}
+
+bool AP_Mission_Stage::begin()
+{
     _next = 1;
     _entries = 0;
     _record_crc = 0;
@@ -18,7 +23,7 @@ bool AP_Mission_Stage::begin()
     _record_len = 0;
     _slot_len = 0;
     _failed = false;
-    _open = _io.write(_area, blank, sizeof(blank)) && _io.sync();
+    _open = invalidate(_io, _area);
     return _open;
 }
 
@@ -205,6 +210,65 @@ AP_Mission_Stage::Status AP_Mission_Stage::check(AP_Mission_PageIO &io, uint32_t
     info.extensions = h.extensions;
     info.flags = h.flags;
     return Status::VALID;
+}
+
+bool AP_Mission_Stage::install(AP_Mission_PageIO &stage, AP_Mission_Backend &target, CountStore &total,
+                               uint32_t normal_version, uint32_t gate_version)
+{
+    const uint32_t area = target.size();
+    Info info;
+    uint32_t version;
+    if (check(stage, area, info) != Status::VALID || !target.read(0, &version, sizeof(version))) {
+        return false;
+    }
+    const uint32_t committed = (info.flags & FLAG_GATE) ? gate_version : normal_version;
+    if (committed == 0) {
+        return false;
+    }
+    const uint32_t tag = uint32_t(PENDING_TAG) << 16;
+    const uint32_t current = version & 0xFF00FFFFU;
+    if ((version & 0x00FF0000U) == 0) {
+        if (version != normal_version && (gate_version == 0 || version != gate_version)) {
+            return false;
+        }
+        const uint32_t pending = current | tag;
+        if (!target.write(0, &pending, sizeof(uint32_t)) || !target.flush()) {
+            return false;
+        }
+    } else if ((version & 0x00FF0000U) != tag || (current != normal_version && (gate_version == 0 || current != gate_version))) {
+        return false;
+    }
+
+    uint8_t buffer[BUFFER_SIZE];
+    const uint32_t record_bytes = uint32_t(info.count - 1U) * Table::RECORD_BYTES;
+    for (uint32_t done = 0; done < record_bytes;) {
+        const uint32_t n = MIN(record_bytes - done, BUFFER_SIZE);
+        if (!stage.read(record_offset(1) + done, buffer, n) || !target.write(record_offset(1) + done, buffer, n)) {
+            return false;
+        }
+        done += n;
+    }
+    // the entries and trailer, or the cleared trailer if there are none
+    uint32_t tail = reserved(info.extensions);
+    if (info.extensions == 0 && has_trailer(area, info.count, 0)) {
+        tail = Table::TRAILER_SIZE;
+    }
+    for (uint32_t done = 0; done < tail;) {
+        const uint32_t n = MIN(tail - done, BUFFER_SIZE);
+        if (!stage.read(area - tail + done, buffer, n) || !target.write(area - tail + done, buffer, n)) {
+            return false;
+        }
+        done += n;
+    }
+    if (!target.flush() || !total.save(info.count)) {
+        return false;
+    }
+    // change the compatibility byte while the marker is still set
+    const uint32_t next = committed | tag;
+    if (next != (current | tag) && (!target.write(0, &next, sizeof(next)) || !target.flush())) {
+        return false;
+    }
+    return target.write(0, &committed, sizeof(committed)) && target.flush();
 }
 
 #endif  // AP_MISSION_ENABLED && AP_MISSION_PAGED_STORAGE && AP_MISSION_ATOMIC_UPLOAD
