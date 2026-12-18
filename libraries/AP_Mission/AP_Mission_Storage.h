@@ -108,6 +108,8 @@ public:
     enum class InstallState : uint8_t { NONE, RUNNING, NEED_COUNT, DONE, FAILED };
     // main thread: save the count when asked and collect the result
     InstallState install_poll(AP_Int16 &total);
+    // where the last install job stopped, for a failure report
+    uint8_t install_failed_phase() const { return failed_phase; }
     // true from a stream starting until its install ends, or while recovering
     bool staging() const { return stager != nullptr || job != nullptr; }
     // true while the IO thread is changing the mission file
@@ -181,6 +183,7 @@ private:
     AP_Mission_PageBackend *direct;
     HAL_Semaphore job_sem;
     InstallState job_state;
+    uint8_t failed_phase;
     bool install_start(AP_Mission_PageIO &stage, AP_Mission_Stage *finishing);
     void install_step();
 #endif // AP_MISSION_ATOMIC_UPLOAD
