@@ -15,9 +15,12 @@
 
   An entry, 12 bytes: item:u16 (bit 15 is set on a second block),
   payload[8], check:u16. The check is a CRC16 of the item's 15-byte
-  record, the item field and the payload, so an entry is only used while
-  the record it was written for is unchanged. If older firmware edits an
-  item, only that item loses its entry.
+  record, the item field, the payload and the payload of the item's
+  earlier entries, so an entry is only used while the record it was
+  written for is unchanged and beside the entries it was written with.
+  If older firmware edits an item, only that item loses its entry. An
+  interrupted change which leaves new and old blocks together makes the
+  later one invalid and the item falls back to its base value.
 
   A wire altitude follows any parameter entries with the high bit set.
   Its ALT1 tag and complemented checksum distinguish it from block 1
@@ -65,12 +68,18 @@ public:
     void use(AP_Mission_Backend &backend) {
         _backend = &backend;
         _entries = 0;
+        _unreadable = false;
     }
 
     // read the trailer. records_end is the offset just past the last
     // mission record; a trailer which claims room records are using is
-    // ignored. This reads 8 bytes however large the mission is
-    void load(uint32_t records_end);
+    // ignored. This reads 8 bytes however large the mission is. False if
+    // the trailer could not be read: the table is then unknown, not empty,
+    // and nothing changes it until a load succeeds
+    bool load(uint32_t records_end);
+
+    // true if the last load could not read the trailer
+    bool unreadable() const { return _unreadable; }
 
     uint16_t entries() const { return _entries; }
 
@@ -100,12 +109,14 @@ public:
 
     // the bytes of an entry and a trailer, for building a whole table
     static void pack_entry(uint8_t *out, uint16_t item, uint8_t block, const uint8_t *record, const uint8_t *data);
-    static void pack_altitude(uint8_t *out, uint16_t item, const uint8_t *record, uint32_t altitude_bits);
+    static void pack_altitude(uint8_t *out, uint16_t item, const uint8_t *record, const uint8_t *data, uint8_t blocks, uint32_t altitude_bits);
     static void pack_trailer(uint8_t *out, uint16_t entries);
 
 private:
     AP_Mission_Backend *_backend;
     uint16_t _entries;
+    uint32_t _records_end;
+    bool _unreadable;
 
     struct PACKED Entry {
         uint16_t item_block;
@@ -130,10 +141,12 @@ private:
     }
     bool write_count(uint16_t entries);
 
-    static uint16_t entry_check(const uint8_t *record, uint16_t item_block, const uint8_t *payload);
+    static uint16_t entry_check(const uint8_t *record, uint16_t item_block, const uint8_t *payload, const uint8_t *prior, uint8_t prior_len);
+    // data holds the item's blocks; the entry is block number block
     static Entry make_entry(uint16_t item, uint8_t block, const uint8_t *record, const uint8_t *data);
+    static Entry make_altitude(uint16_t item, const uint8_t *record, const uint8_t *data, uint8_t blocks, uint32_t altitude_bits);
 
-    static Entry make_altitude(uint16_t item, const uint8_t *record, uint32_t altitude_bits);
+    bool ready();
 
     // first slot whose key is not below key
     bool lower_bound(uint16_t key, uint16_t &slot) const;

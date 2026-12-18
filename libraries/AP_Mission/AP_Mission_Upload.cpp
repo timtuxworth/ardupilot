@@ -251,12 +251,11 @@ bool AP_Mission_Storage::commit(const Item *items, uint16_t count, AP_Int16 &tot
         for (uint8_t block = 0; block < slots; block++) {
             const uint32_t offset = header.length() - AP_Mission_Table::TRAILER_SIZE -
                                     (slot_count + 1U) * AP_Mission_Table::ENTRY_SIZE;
+            const auto *params = reinterpret_cast<const uint8_t *>(&items[i].value);
             if (block == blocks) {
-                AP_Mission_Table::pack_altitude(data + offset, i, items[i].record.bytes, items[i].altitude_bits);
+                AP_Mission_Table::pack_altitude(data + offset, i, items[i].record.bytes, params, blocks, items[i].altitude_bits);
             } else {
-                const auto *params = reinterpret_cast<const uint8_t *>(&items[i].value);
-                AP_Mission_Table::pack_entry(data + offset, i, block, items[i].record.bytes,
-                                             params + block * AP_Mission_Table::BLOCK_BYTES);
+                AP_Mission_Table::pack_entry(data + offset, i, block, items[i].record.bytes, params);
             }
             slot_count++;
         }
