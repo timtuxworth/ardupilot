@@ -59,7 +59,14 @@
 #endif
 
 // Only SITL implements the storage durability barrier at present.
+#ifndef AP_MISSION_ATOMIC_UPLOAD
 #define AP_MISSION_ATOMIC_UPLOAD (AP_MISSION_EXTENSIONS_ENABLED && CONFIG_HAL_BOARD == HAL_BOARD_SITL)
+#endif // AP_MISSION_ATOMIC_UPLOAD
+
+#ifndef AP_MISSION_INSTALL_SLICE_US
+// longest the IO thread works on installing a staged mission before other IO runs
+#define AP_MISSION_INSTALL_SLICE_US 2000
+#endif // AP_MISSION_INSTALL_SLICE_US
 
 #ifndef AP_MISSION_INDEX_LIST_MAX
 // positions remembered per kind of command in the mission index

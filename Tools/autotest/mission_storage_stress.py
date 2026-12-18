@@ -8,6 +8,7 @@ import itertools
 import math
 import random
 import tempfile
+import time
 
 from pathlib import Path
 
@@ -69,7 +70,12 @@ def download(link):
 
 
 def verify(link, expected):
-    actual = download(link)
+    # a staged install interrupted by a reset is finished by the IO thread after boot
+    for _ in range(40):
+        actual = download(link)
+        if actual == expected:
+            return
+        time.sleep(0.5)
     if actual != expected:
         raise RuntimeError("Expected %s, got %s" % (expected, actual))
 

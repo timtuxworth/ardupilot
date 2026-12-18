@@ -60,6 +60,15 @@ public:
     };
     static_assert(sizeof(Record) == 15, "legacy mission record changed");
 
+    // The IO thread has the mission file during an install: nothing reads or writes it
+    bool blocked() const {
+#if AP_MISSION_PAGED_STORAGE && AP_MISSION_ATOMIC_UPLOAD
+        return job != nullptr;
+#else
+        return false;
+#endif // AP_MISSION_PAGED_STORAGE && AP_MISSION_ATOMIC_UPLOAD
+    }
+
     uint16_t capacity() const {
         const uint32_t size = be->size();
         return size < 4 ? 0 : (size - 4U) / sizeof(Record);
@@ -86,17 +95,23 @@ public:
     bool commit(const Item *items, uint16_t count, AP_Int16 &total);
     bool recover(AP_Int16 &total);
 #if AP_MISSION_PAGED_STORAGE
-    // copy a verified staged image into the paged mission file
-    bool install_staged(AP_Mission_PageIO &stage, AP_Int16 &total);
 
     // Stream a full replacement of a paged SD mission into the staged file.
     // Only one at a time; items must arrive in order from 1.
     bool stage_begin();
     bool stage_item(uint16_t index, const Record &record, const Extension *extension, uint32_t altitude_bits);
-    // finish, verify and install the image; the count includes home
-    bool stage_commit(uint16_t count, AP_Int16 &total);
+    // Hand the finished image to the IO thread to verify and install; the
+    // count includes home. Until install_poll() reports the end the mission
+    // file is unavailable.
+    bool stage_commit_start(uint16_t count);
     void stage_cancel();
-    bool staging() const { return stager != nullptr; }
+    enum class InstallState : uint8_t { NONE, RUNNING, NEED_COUNT, DONE, FAILED };
+    // main thread: save the count when asked and collect the result
+    InstallState install_poll(AP_Int16 &total);
+    // true from a stream starting until its install ends, or while recovering
+    bool staging() const { return stager != nullptr || job != nullptr; }
+    // true while the IO thread is changing the mission file
+    bool installing() const { return job != nullptr; }
     // the next item the staged image expects
     uint16_t staged_next() const { return stager != nullptr ? stager->next() : 0; }
 #endif // AP_MISSION_PAGED_STORAGE
@@ -162,6 +177,12 @@ private:
     AP_Mission_Stage *stager;
     class AP_Mission_FilePageIO *stage_io;
     uint16_t stage_flags;
+    AP_Mission_Stage::Install *job;
+    AP_Mission_PageBackend *direct;
+    HAL_Semaphore job_sem;
+    InstallState job_state;
+    bool install_start(AP_Mission_PageIO &stage, AP_Mission_Stage *finishing);
+    void install_step();
 #endif // AP_MISSION_ATOMIC_UPLOAD
     bool prepare_file(AP_Mission_FilePageIO &io, uint32_t size, uint16_t count);
 #endif // AP_MISSION_PAGED_STORAGE

@@ -636,8 +636,13 @@ public:
 #if AP_MISSION_ATOMIC_UPLOAD
     bool begin_upload(uint16_t count, bool partial);
     bool stage_cmd(const Mission_Command &cmd);
+    // For a streamed mission this starts the install on the IO thread and
+    // returns true; install_update() then reports the end.
     bool commit_upload();
     void cancel_upload();
+    enum class InstallResult : uint8_t { NONE, RUNNING, DONE, FAILED };
+    InstallResult install_update();
+    bool install_running() const { return _install_upload; }
     uint16_t upload_count() const { return upload_size; }
 #endif
 
@@ -969,6 +974,8 @@ private:
 #if AP_MISSION_ATOMIC_UPLOAD
     AP_Mission_Storage::Item *upload;
     uint16_t upload_size;
+    bool _install_upload;  // an upload's install is with the IO thread
+    void commit_failed();
     uint16_t upload_limit;
     // a streamed upload: items in the file when it began, and whether it is partial
     uint16_t upload_existing;

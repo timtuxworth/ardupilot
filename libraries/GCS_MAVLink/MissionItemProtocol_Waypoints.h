@@ -18,6 +18,10 @@ public:
     // been received.  _link is the link which the last item was
     // transfered on.
     MAV_MISSION_RESULT complete(const GCS_MAVLINK &_link) override;
+#if AP_MISSION_ATOMIC_UPLOAD
+    bool complete_pending() const override;
+    MAV_MISSION_RESULT complete_poll() override;
+#endif // AP_MISSION_ATOMIC_UPLOAD
     // timeout() is called by the base class in the case that the GCS
     // does not transfer all waypoints to the vehicle.
     void timeout() override;

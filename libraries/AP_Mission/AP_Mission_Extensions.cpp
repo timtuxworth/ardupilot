@@ -22,6 +22,9 @@ bool AP_Mission_Storage::tail_write(uint32_t distance, const void *data, uint32_
 bool AP_Mission_Storage::read_extension(uint16_t index, const Record &record, Extension &extension, bool &found, uint32_t &altitude_bits) const
 {
     found = false;
+    if (blocked()) {
+        return false;
+    }
     uint8_t data[sizeof(Extension)] {};
     uint8_t blocks;
     switch (table.find(index, record.bytes, data, blocks, &altitude_bits)) {
@@ -42,6 +45,9 @@ bool AP_Mission_Storage::read_extension(uint16_t index, const Record &record, Ex
 
 void AP_Mission_Storage::load_extensions(uint16_t count)
 {
+    if (blocked()) {
+        return;
+    }
     // a failed load is remembered by the table and retried before it changes
     table.load(4U + count * sizeof(Record));
 }
@@ -49,6 +55,9 @@ void AP_Mission_Storage::load_extensions(uint16_t count)
 bool AP_Mission_Storage::store(uint16_t index, const Record &record, uint16_t count, const Extension *extension, uint32_t altitude_bits)
 {
     if (extension != nullptr && !extension->valid(record.id(), EXTENSION_VERSION)) {
+        return false;
+    }
+    if (blocked()) {
         return false;
     }
     if (index == 0) {
@@ -82,6 +91,8 @@ bool AP_Mission_Storage::store(uint16_t index, const Record &record, uint16_t co
 void AP_Mission_Storage::truncate(uint16_t count)
 {
     // Entries left behind are ignored: no record matches them.
-    table.truncate(count);
+    if (!blocked()) {
+        table.truncate(count);
+    }
 }
 #endif // AP_MISSION_ENABLED && AP_MISSION_EXTENSIONS_ENABLED

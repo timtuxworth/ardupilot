@@ -64,6 +64,10 @@ public:
     // dirty pages out, sync once none are left, read ahead.
     void service(uint32_t now_ms);
 
+    // Forget every cached page, for when the file was changed behind the
+    // cache. False, with nothing forgotten, if a page has changes not yet written.
+    bool discard();
+
     // true while the last file access failed
     bool io_failed() const { return _io_failed; }
 

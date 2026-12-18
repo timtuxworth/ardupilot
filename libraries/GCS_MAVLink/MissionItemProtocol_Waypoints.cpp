@@ -66,12 +66,42 @@ MAV_MISSION_RESULT MissionItemProtocol_Waypoints::complete(const GCS_MAVLINK &_l
         return MAV_MISSION_ERROR;
     }
 #endif
+#if AP_MISSION_ATOMIC_UPLOAD
+    if (mission.install_running()) {
+        return MAV_MISSION_ACCEPTED;
+    }
+#endif
     _link.send_text(MAV_SEVERITY_INFO, "Flight plan received");
 #if HAL_LOGGING_ENABLED
     AP::logger().Write_EntireMission();
 #endif
     return MAV_MISSION_ACCEPTED;
 }
+
+#if AP_MISSION_ATOMIC_UPLOAD
+bool MissionItemProtocol_Waypoints::complete_pending() const
+{
+    return mission.install_running();
+}
+
+MAV_MISSION_RESULT MissionItemProtocol_Waypoints::complete_poll()
+{
+    switch (mission.install_update()) {
+    case AP_Mission::InstallResult::RUNNING:
+        return FINISHING;
+    case AP_Mission::InstallResult::DONE:
+        break;
+    case AP_Mission::InstallResult::NONE:
+    case AP_Mission::InstallResult::FAILED:
+        return MAV_MISSION_ERROR;
+    }
+    GCS_SEND_TEXT(MAV_SEVERITY_INFO, "Flight plan received");
+#if HAL_LOGGING_ENABLED
+    AP::logger().Write_EntireMission();
+#endif
+    return MAV_MISSION_ACCEPTED;
+}
+#endif // AP_MISSION_ATOMIC_UPLOAD
 
 MAV_MISSION_RESULT MissionItemProtocol_Waypoints::get_item(uint16_t seq, mavlink_mission_item_int_t &ret_packet)
 {

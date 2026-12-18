@@ -132,6 +132,34 @@ TEST(MissionFileBackend, WriteBackOnlyOnFlush)
     EXPECT_EQ(1u, io.syncs);
 }
 
+TEST(MissionFileBackend, DiscardForgetsPagesChangedBehindTheCache)
+{
+    MemIO io(3 * PAGE);
+    io.bytes[10] = 1;
+    io.bytes[PAGE + 10] = 2;
+    auto b = make(io, 3);
+    uint8_t v = 0;
+    ASSERT_TRUE(b->read(10, &v, 1));
+    ASSERT_TRUE(b->read(PAGE + 10, &v, 1));
+    // the file changes without the cache knowing
+    io.bytes[10] = 11;
+    io.bytes[PAGE + 10] = 12;
+    ASSERT_TRUE(b->read(10, &v, 1));
+    EXPECT_EQ(1, v);
+    ASSERT_TRUE(b->discard());
+    ASSERT_TRUE(b->read(10, &v, 1));
+    EXPECT_EQ(11, v);
+    ASSERT_TRUE(b->read(PAGE + 10, &v, 1));
+    EXPECT_EQ(12, v);
+    // pages with changes still to write are not thrown away
+    const uint8_t w = 9;
+    ASSERT_TRUE(b->write(20, &w, 1));
+    EXPECT_FALSE(b->discard());
+    ASSERT_TRUE(b->flush());
+    EXPECT_TRUE(b->discard());
+    EXPECT_EQ(9, io.bytes[20]);
+}
+
 TEST(MissionFileBackend, ReplacementPrefersCleanPage)
 {
     MemIO io(4 * PAGE);

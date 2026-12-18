@@ -6,6 +6,7 @@ import argparse
 import functools
 import math
 import tempfile
+import time
 
 from pathlib import Path
 
@@ -76,8 +77,13 @@ def upload(link, items, cut=False, expected=M.MAV_MISSION_ACCEPTED):
 
 
 def check(link, items):
-    link.mav.mission_request_list_send(1, 1)
-    count = receive(link, "MISSION_COUNT").count
+    # a recovery after a cut install finishes on the IO thread after boot
+    for _ in range(40):
+        link.mav.mission_request_list_send(1, 1)
+        count = receive(link, "MISSION_COUNT").count
+        if count == len(items) or (not items and count == 1):
+            break
+        time.sleep(0.5)
     if count != len(items) and not (not items and count == 1):
         raise RuntimeError("Expected %u items, got %u" % (len(items), count))
     for seq in range(1, count):
