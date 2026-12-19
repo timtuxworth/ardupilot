@@ -6,6 +6,10 @@
 
 #include "GCS.h"
 
+#if CONFIG_HAL_BOARD == HAL_BOARD_SITL
+#include <stdlib.h>
+#endif // CONFIG_HAL_BOARD == HAL_BOARD_SITL
+
 void MissionItemProtocol::init_send_requests(GCS_MAVLINK &_link,
                                              const mavlink_message_t &msg,
                                              const int16_t _request_first,
@@ -426,6 +430,13 @@ void MissionItemProtocol::update()
         if (!HAVE_PAYLOAD_SPACE(chan, MISSION_ACK)) {
             return;
         }
+#if CONFIG_HAL_BOARD == HAL_BOARD_SITL
+        // test fault: no room for the ACK until this long after finishing began
+        const char *hold = getenv("SITL_MISSION_ACK_HOLD_MS");
+        if (hold != nullptr && tnow - finish_start_ms < strtoul(hold, nullptr, 10)) {
+            return;
+        }
+#endif // CONFIG_HAL_BOARD == HAL_BOARD_SITL
         mavlink_msg_mission_ack_send(chan, dest_sysid, dest_compid, result, mission_type());
         finishing = false;
         finish_latched = false;

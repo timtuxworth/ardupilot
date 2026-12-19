@@ -15,8 +15,10 @@ from pymavlink import mavutil
 
 
 @contextmanager
-def boot(binary, directory, cut_power=False, instance=71, flash=False, cut_after=None, model="plane", sync_fault=None):
+def boot(binary, directory, cut_power=False, instance=71, flash=False, cut_after=None, model="plane",
+         sync_fault=None, extra_env=None):
     env = os.environ.copy()
+    env.update(extra_env or {})
     if sync_fault is not None:
         env["SITL_STORAGE_SYNC_FAULT"] = str(sync_fault)
     if cut_after is not None:
