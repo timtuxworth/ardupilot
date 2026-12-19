@@ -335,6 +335,7 @@ void MissionItemProtocol::transfer_is_complete(const GCS_MAVLINK &_link, const m
     if (result == MAV_MISSION_ACCEPTED && complete_pending()) {
         // the answer is sent from update() when the backend is done
         finishing = true;
+        finish_latched = false;
         finish_start_ms = AP_HAL::millis();
         return;
     }
@@ -408,19 +409,26 @@ void MissionItemProtocol::update()
     }
     const uint32_t tnow = AP_HAL::millis();
     if (finishing) {
-        MAV_MISSION_RESULT result = complete_poll();
-        if (result == FINISHING && tnow - finish_start_ms > finish_timeout_ms) {
-            result = MAV_MISSION_ERROR;
+        if (!finish_latched) {
+            MAV_MISSION_RESULT result = complete_poll();
+            if (result == FINISHING && tnow - finish_start_ms > finish_timeout_ms) {
+                result = MAV_MISSION_ERROR;
+            }
+            if (result == FINISHING) {
+                return;
+            }
+            // keep the answer until there is room to send it
+            finish_result = result;
+            finish_latched = true;
         }
-        if (result == FINISHING) {
-            return;
-        }
+        const MAV_MISSION_RESULT result = finish_result;
         const mavlink_channel_t chan = link->get_chan();
         if (!HAVE_PAYLOAD_SPACE(chan, MISSION_ACK)) {
             return;
         }
         mavlink_msg_mission_ack_send(chan, dest_sysid, dest_compid, result, mission_type());
         finishing = false;
+        finish_latched = false;
         free_upload_resources();
         receiving = false;
         link = nullptr;

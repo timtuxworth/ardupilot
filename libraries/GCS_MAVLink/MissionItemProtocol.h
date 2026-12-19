@@ -94,7 +94,9 @@ private:
     uint32_t        dest_sysid;  // where to send requests
     uint8_t         dest_compid; // "
     uint32_t        timelast_receive_ms;
-    bool            finishing;   // the last item is in; the result is awaited
+    bool            finishing;
+    bool            finish_latched;   // finish_result holds the answer to send
+    MAV_MISSION_RESULT finish_result;   // the last item is in; the result is awaited
     uint32_t        finish_start_ms;
     static constexpr uint32_t finish_timeout_ms = 120000;
     uint32_t        timelast_request_ms;

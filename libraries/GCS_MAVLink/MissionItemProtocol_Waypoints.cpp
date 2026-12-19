@@ -93,8 +93,10 @@ MAV_MISSION_RESULT MissionItemProtocol_Waypoints::complete_poll()
         break;
     case AP_Mission::InstallResult::NONE:
     case AP_Mission::InstallResult::FAILED:
+        mission.install_taken();
         return MAV_MISSION_ERROR;
     }
+    mission.install_taken();
     GCS_SEND_TEXT(MAV_SEVERITY_INFO, "Flight plan received");
 #if HAL_LOGGING_ENABLED
     AP::logger().Write_EntireMission();
@@ -140,7 +142,11 @@ uint16_t MissionItemProtocol_Waypoints::item_count() const {
 }
 
 uint16_t MissionItemProtocol_Waypoints::max_items() const {
+#if AP_MISSION_ATOMIC_UPLOAD
+    return mission.upload_max();
+#else
     return mission.num_commands_max();
+#endif // AP_MISSION_ATOMIC_UPLOAD
 }
 
 MAV_MISSION_RESULT MissionItemProtocol_Waypoints::replace_item(const mavlink_mission_item_int_t &mission_item_int)

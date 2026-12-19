@@ -638,14 +638,17 @@ public:
     bool stage_cmd(const Mission_Command &cmd);
     // For a streamed mission this starts the install on the IO thread and
     // returns true; install_update() then reports the end.
+    uint16_t upload_max() const;
     bool commit_upload();
     void cancel_upload();
     enum class InstallResult : uint8_t { NONE, RUNNING, DONE, FAILED };
     InstallResult install_update();
     bool install_running() const { return _install_upload; }
-    uint16_t upload_count() const { return upload_size; }
+    // the protocol has sent the answer for the install it was waiting for
+    void install_taken() { _install_upload = false; _install_result = InstallResult::NONE; }
     // true while a staged install is changing the mission file
     bool install_in_progress() const;
+    uint16_t upload_count() const { return upload_size; }
 #endif
 
     /// num_commands_max - returns maximum number of commands that can be stored
@@ -976,14 +979,17 @@ private:
 #if AP_MISSION_ATOMIC_UPLOAD
     AP_Mission_Storage::Item *upload;
     uint16_t upload_size;
-    bool _install_upload;  // an upload's install is with the IO thread
+    bool _install_upload;  // an upload's install has not had its answer taken
+    InstallResult _install_result;  // how the last install ended, until taken
     void commit_failed();
     uint16_t upload_limit;
     // a streamed upload: items in the file when it began, and whether it is partial
+#if AP_MISSION_PAGED_STORAGE
     uint16_t upload_existing;
     bool upload_partial;
     bool stage_existing(uint16_t index);
-#endif
+#endif // AP_MISSION_PAGED_STORAGE
+#endif // AP_MISSION_ATOMIC_UPLOAD
 
     static bool stored_in_location(uint16_t id);
 

@@ -15,6 +15,8 @@ extern const AP_HAL::HAL& hal;
 // Byte two marks pending writes. Legacy firmware rejects an
 // unfinished installation. Values 1..252 locate an internal redo journal;
 // 253 is a staged SD install (AP_Mission_Stage).
+// slot 253 is the staged install marker on SD, so internal journals stop at 252
+static constexpr uint8_t STAGED_SLOT = 253;
 static constexpr uint8_t IN_PLACE = 254;
 static constexpr uint8_t SD_FILE = 255;
 static constexpr uint32_t ALIGNMENT = 64;
@@ -30,10 +32,29 @@ bool AP_Mission_Storage::committed(uint32_t version)
     return version == AP_MISSION_EEPROM_VERSION;
 }
 
+// the most an upload may hold: a mission waiting for a re-upload accepts a whole one
+uint16_t AP_Mission::upload_max() const
+{
+#if AP_MISSION_PAGED_STORAGE
+    if (!_commands_max && _storage.staged_install_stuck()) {
+        return _storage.capacity();
+    }
+#endif // AP_MISSION_PAGED_STORAGE
+    return _commands_max;
+}
+
 bool AP_Mission::begin_upload(uint16_t count, bool partial)
 {
     WITH_SEMAPHORE(_rsem);
-    if (upload != nullptr || !_commands_max || count > _commands_max
+    _install_result = InstallResult::NONE;
+    // An install which cannot finish leaves the mission unavailable until it
+    // is replaced, which only a whole new mission can do.
+    bool replace_only = false;
+#if AP_MISSION_PAGED_STORAGE
+    replace_only = !_commands_max && _storage.staged_install_stuck();
+#endif // AP_MISSION_PAGED_STORAGE
+    const uint16_t limit = replace_only ? _storage.capacity() : _commands_max;
+    if (upload != nullptr || !limit || count > limit || (replace_only && partial)
 #if AP_MISSION_PAGED_STORAGE
         || _storage.staging()
 #endif // AP_MISSION_PAGED_STORAGE
@@ -81,6 +102,11 @@ bool AP_Mission::stage_cmd(const Mission_Command &cmd)
     const uint16_t i = cmd.index;
 #if AP_MISSION_PAGED_STORAGE
     if (_storage.staging()) {
+        if (hal.util->get_soft_armed()) {
+            // armed since the upload began: keep the active mission untouched
+            cancel_upload();
+            return false;
+        }
         if (i >= upload_limit || (upload_partial ? i > upload_size : i != upload_size)) {
             return false;
         }
@@ -102,11 +128,6 @@ bool AP_Mission::stage_cmd(const Mission_Command &cmd)
         return false;
     }
     if (i != 0) {
-        if (hal.util->get_soft_armed()) {
-            // armed since the upload began: keep the active mission untouched
-            cancel_upload();
-            return false;
-        }
         auto &item = upload[i];
         item.record = pack_record(cmd);
         item.altitude_bits = cmd.wire_altitude_bits();
@@ -121,6 +142,7 @@ bool AP_Mission::stage_cmd(const Mission_Command &cmd)
     return true;
 }
 
+#if AP_MISSION_PAGED_STORAGE
 // copy unchanged items from the mission file up to, not including, index
 bool AP_Mission::stage_existing(uint16_t index)
 {
@@ -137,6 +159,7 @@ bool AP_Mission::stage_existing(uint16_t index)
     }
     return _storage.staged_next() == index;
 }
+#endif // AP_MISSION_PAGED_STORAGE
 
 void AP_Mission::cancel_upload()
 {
@@ -158,6 +181,11 @@ bool AP_Mission::commit_upload()
     // the items after a partial update are unchanged
     const bool streamed = _storage.staging();
     if (streamed) {
+        if (hal.util->get_soft_armed()) {
+            GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Mission upload cancelled: armed");
+            cancel_upload();
+            return false;
+        }
         // the IO thread installs the image: install_finish() reports the end
         if (!stage_existing(upload_size) || !_storage.stage_commit_start(upload_size)) {
             cancel_upload();
@@ -181,15 +209,19 @@ void AP_Mission::commit_failed()
 {
     uint32_t version;
     if (!_storage.read_version(version) || !AP_Mission_Storage::committed(version)) {
-        if (hal.util->get_soft_armed()) {
-            GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Mission upload cancelled: armed");
-            cancel_upload();
-            return false;
-        }
         _commands_max = 0;
         _cmd_total.set(0);
         GCS_SEND_TEXT(MAV_SEVERITY_ERROR, "Mission commit failed, reboot required");
     }
+}
+
+bool AP_Mission::install_in_progress() const
+{
+#if AP_MISSION_PAGED_STORAGE
+    return _storage.installing();
+#else
+    return false;
+#endif // AP_MISSION_PAGED_STORAGE
 }
 
 #if AP_MISSION_PAGED_STORAGE
@@ -199,11 +231,11 @@ AP_Mission::InstallResult AP_Mission::install_update()
 {
     WITH_SEMAPHORE(_rsem);
     if (!_storage.installing()) {
-        return InstallResult::NONE;
+        return _install_result;
     }
     switch (_storage.install_poll(_cmd_total)) {
     case AP_Mission_Storage::InstallState::NONE:
-        return InstallResult::NONE;
+        return _install_result;
     case AP_Mission_Storage::InstallState::RUNNING:
     case AP_Mission_Storage::InstallState::NEED_COUNT:
         return InstallResult::RUNNING;
@@ -215,17 +247,8 @@ AP_Mission::InstallResult AP_Mission::install_update()
         } else {
             GCS_SEND_TEXT(MAV_SEVERITY_ERROR, "Mission install incomplete, re-upload required");
         }
-bool AP_Mission::install_in_progress() const
-{
-#if AP_MISSION_PAGED_STORAGE
-    return _storage.installing();
-#else
-    return false;
-#endif // AP_MISSION_PAGED_STORAGE
-}
-
-        _install_upload = false;
-        return InstallResult::FAILED;
+        _install_result = InstallResult::FAILED;
+        return _install_result;
     case AP_Mission_Storage::InstallState::DONE:
         break;
     }
@@ -238,9 +261,18 @@ bool AP_Mission::install_in_progress() const
     _last_change_time_ms = AP_HAL::millis();
     if (_install_upload) {
         cancel_upload();
+    } else if (option_is_set(Option::CLEAR_ON_BOOT)) {
+        // a recovery at boot honours the option before the route is used
+        GCS_SEND_TEXT(MAV_SEVERITY_INFO, "Clearing Mission");
+        clear();
     }
-    _install_upload = false;
-    return InstallResult::DONE;
+    _install_result = InstallResult::DONE;
+    return _install_result;
+}
+#else
+AP_Mission::InstallResult AP_Mission::install_update()
+{
+    return InstallResult::NONE;
 }
 #endif // AP_MISSION_PAGED_STORAGE
 
@@ -306,6 +338,26 @@ bool AP_Mission_Storage::journal_io(uint8_t tag, Journal &header, uint8_t *data,
     return header.crc == header.checksum(data);
 }
 
+// Wait for queued parameter writes to reach storage. Storage which cannot
+// report that never confirms, so the caller fails.
+static bool storage_persisted(uint32_t timeout_ms)
+{
+    const uint32_t start_ms = AP_HAL::millis();
+    while (!hal.storage->sync()) {
+        if (AP_HAL::millis() - start_ms >= timeout_ms) {
+            return false;
+        }
+        hal.scheduler->delay(1);
+    }
+    return true;
+}
+
+// the count is known to be stored: the reload comes from the persistent copy
+static bool count_stored(AP_Int16 &total, uint16_t count)
+{
+    return hal.storage->sync() && total.load() && total.get() == count;
+}
+
 static bool save_count(AP_Int16 &total, uint16_t count)
 {
     total.set(count);
@@ -336,26 +388,6 @@ bool AP_Mission_Storage::publish(const Journal &header, const uint8_t *data, AP_
         memcpy(&record, data + offset, sizeof(record));
         if (record.id() == MAV_CMD_CONDITION_GATE) {
             target = GATE_VERSION;
-// Wait for queued parameter writes to reach storage. Storage which cannot
-// report that never confirms, so the caller fails.
-static bool storage_persisted(uint32_t timeout_ms)
-{
-    const uint32_t start_ms = AP_HAL::millis();
-    while (!hal.storage->sync()) {
-        if (AP_HAL::millis() - start_ms >= timeout_ms) {
-            return false;
-        }
-        hal.scheduler->delay(1);
-    }
-    return true;
-}
-
-// the count is known to be stored: the reload comes from the persistent copy
-static bool count_stored(AP_Int16 &total, uint16_t count)
-{
-    return hal.storage->sync() && total.load() && total.get() == count;
-}
-
             break;
         }
     }
@@ -484,7 +516,14 @@ AP_Mission_Storage::InstallState AP_Mission_Storage::install_poll(AP_Int16 &tota
     }
     return job_state;
 }
-#endif // AP_MISSION_PAGED_STORAGE
+
+// a staged install is pending with no job running: nothing will finish it
+bool AP_Mission_Storage::staged_install_stuck() const
+{
+    uint32_t version;
+    return paged != nullptr && on_sd && job == nullptr && read_version(version) && pending(version) &&
+           uint8_t(version >> 16) == STAGED_SLOT;
+}
 
 bool AP_Mission_Storage::stage_begin()
 {
@@ -539,6 +578,7 @@ void AP_Mission_Storage::stage_cancel()
     stager = nullptr;
     stage_io = nullptr;
 }
+#endif // AP_MISSION_PAGED_STORAGE
 
 bool AP_Mission_Storage::recover(AP_Int16 &total)
 {
@@ -551,7 +591,7 @@ bool AP_Mission_Storage::recover(AP_Int16 &total)
     }
     const uint8_t tag = version >> 16;
 #if AP_MISSION_PAGED_STORAGE
-    if (tag == AP_Mission_Stage::PENDING_TAG) {
+    if (tag == STAGED_SLOT && on_sd) {
         // A staged install is repeated from its image on the IO thread, with
         // the mission unavailable meanwhile. With no valid image it stays
         // unavailable and pending: no older copy is brought back.
@@ -637,7 +677,7 @@ bool AP_Mission_Storage::commit(const Item *items, uint16_t count, AP_Int16 &tot
     const uint32_t slot = (MAX(old_end, FIRST_CMD + header.front()) + ALIGNMENT - 1) / ALIGNMENT;
     const uint32_t end = header.size - MAX(old_tail, header.back());
     const uint32_t cost = slot * ALIGNMENT + sizeof(header) + header.back();
-    if (!on_sd && slot < IN_PLACE && cost <= end && cost + header.front() > end) {
+    if (!on_sd && slot < STAGED_SLOT && cost <= end && cost + header.front() > end) {
         // Only spend time looking for a smaller delta when a full copy
         // would force an in-place update. Preserve whole record boundaries.
         const auto unchanged = [&](uint32_t offset) {
@@ -653,7 +693,7 @@ bool AP_Mission_Storage::commit(const Item *items, uint16_t count, AP_Int16 &tot
         }
     }
     header.crc = header.checksum(data);
-    const bool fits = slot < IN_PLACE && cost + header.changed() <= end;
+    const bool fits = slot < STAGED_SLOT && cost + header.changed() <= end;
     const uint8_t tag = on_sd ? SD_FILE : (fits ? slot : IN_PLACE);
     uint32_t version;
     const bool ok = read_version(version) && committed(version) && sync() && storage_persisted(AP_MISSION_COUNT_PERSIST_MS) &&

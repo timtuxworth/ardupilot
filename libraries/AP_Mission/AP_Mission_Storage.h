@@ -100,6 +100,7 @@ public:
     // Only one at a time; items must arrive in order from 1.
     // true for a mission which is replaced through a staged image
     bool stageable() const { return paged != nullptr && on_sd; }
+    bool staged_install_stuck() const;
     bool stage_begin();
     bool stage_item(uint16_t index, const Record &record, const Extension *extension, uint32_t altitude_bits);
     // Hand the finished image to the IO thread to verify and install; the
@@ -118,6 +119,9 @@ public:
     bool installing() const { return job != nullptr; }
     // the next item the staged image expects
     uint16_t staged_next() const { return stager != nullptr ? stager->next() : 0; }
+#else
+    bool staging() const { return false; }
+    bool installing() const { return false; }
 #endif // AP_MISSION_PAGED_STORAGE
     // Only Plane SITL can execute a gate. A legacy reader must not skip it.
     static constexpr uint32_t GATE_VERSION = AP_MISSION_EEPROM_VERSION | (1U << 24);
@@ -186,11 +190,11 @@ private:
     HAL_Semaphore job_sem;
     InstallState job_state;
     uint8_t failed_phase;
+    bool count_started;
+    uint32_t count_start_ms;
     bool install_start(AP_Mission_PageIO &stage, AP_Mission_Stage *finishing);
     void install_step();
 #endif // AP_MISSION_ATOMIC_UPLOAD
     bool prepare_file(AP_Mission_FilePageIO &io, uint32_t size, uint16_t count);
 #endif // AP_MISSION_PAGED_STORAGE
 };
-    bool count_started;
-    uint32_t count_start_ms;

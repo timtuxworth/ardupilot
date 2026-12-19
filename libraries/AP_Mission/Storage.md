@@ -572,12 +572,22 @@ access within a time slice of about 2 ms (`AP_MISSION_INSTALL_SLICE_US`), becaus
 doing it in one piece on the calling thread stalls the scheduler for tens of
 seconds on a large mission and resets the board. It reads and writes the mission
 file directly, so the page cache is flushed first and discarded afterwards. The
-mission count is saved by the main thread, which the job waits for. While the
+mission count is saved by the main thread. The job waits until `hal.storage->sync()`
+reports every write stored and the count reads back, for at most
+`AP_MISSION_COUNT_PERSIST_MS` (5 s). Where the HAL cannot confirm this the
+install fails and stays pending; the marker is cleared and the staged image
+dropped only after confirmation. While the
 job runs the mission is unavailable: reads, writes and further uploads fail. The
 final MISSION_ACK is sent when the job ends, an error ACK if it fails or exceeds
 two minutes, and a repeat of the last item meanwhile is ignored. A pending
 install found at boot is started the same way and never delays boot. Streaming
-is used only while disarmed.
+is used only while disarmed: an upload is refused when armed, and cancelled if
+the vehicle arms during it. A pre-arm check fails while an install runs. The
+result is latched until its ACK has been sent and taken, so a job that outlives
+the two-minute protocol timeout still ends cleanly, and `MIS_OPTIONS`
+CLEAR_ON_BOOT is applied when a recovery finishes. After a failed install the
+mission stays unavailable and accepts only a whole replacement upload. Marker
+253 means a staged install only on SD; on internal storage it is a journal slot.
 
 Unit tests cut every write, flush and count save of an install, failing or
 tearing it, then recover as a reboot would. At each point a version word
@@ -593,12 +603,12 @@ a delta journal for small edits waits for measurements. Small SD files and
 internal storage keep the RAM image and redo file. While
 a stream is open, item writes, clear and truncate are refused so an
 acknowledged edit cannot be overwritten by the install (home, which the
-image does not hold, is still written). The install runs in the upload
-handler and holds the mission semaphore, so reads are not served from the
-image during it and replacement is intended for the disarmed vehicle until
-the delay is measured. The staged file stays at the final size of the area.
-At a staged install the only `hal.storage` barrier is the `MIS_TOTAL`
-save, after which a reboot completes the replacement.
+image does not hold, is still written). Reads are not served during the
+install (see above). The staged file stays at the final size of the area.
+At a staged install the only `hal.storage` barrier is the confirmed `MIS_TOTAL`
+save, after which a reboot completes the replacement. In SITL a partial edit of
+one item in a 4000-item mission is requested and acknowledged within 50 ms at
+the first, middle and last index; the cost on hardware has not been measured.
 
 **When internal storage cannot hold a journal, recovery may require a
 re-upload.** Marker 254 and a zero count are persisted before overwriting

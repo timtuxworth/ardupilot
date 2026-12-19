@@ -4017,10 +4017,7 @@ void AP_Mission::index_update()
 {
 #if AP_MISSION_PAGED_STORAGE && AP_MISSION_ATOMIC_UPLOAD
     if (_storage.installing()) {
-        // a protocol waiting for an upload's end collects its result itself
-        if (!_install_upload) {
-            install_update();
-        }
+        install_update();
         return;
     }
 #endif // AP_MISSION_PAGED_STORAGE && AP_MISSION_ATOMIC_UPLOAD

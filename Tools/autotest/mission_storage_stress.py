@@ -263,6 +263,8 @@ def staged_recovery(binary, directory, legacy):
                 if download(link) not in ([], [HOME]):
                     raise RuntimeError("Legacy reader loaded a pending mission")
         with boot(binary, directory) as link:
+            # the recovery job reports its failure within a second of boot
+            time.sleep(2)
             transfer(link, before)
             verify(link, before)
     print("Passed pending marker with a damaged or missing staged image", flush=True)
@@ -304,6 +306,58 @@ def count_persistence(binary, directory, legacy):
             if download(link) not in ([], [HOME]):
                 raise RuntimeError("Mission mixed after an older boot")
     print("Passed delayed and unconfirmed count persistence, 100 to 4 and 4 to 100 items", flush=True)
+
+
+def statustexts(link, seconds=3):
+    texts = []
+    end = time.time() + seconds
+    while time.time() < end:
+        msg = link.recv_match(type="STATUSTEXT", blocking=True, timeout=0.5)
+        if msg is not None:
+            texts.append(msg.text)
+    return texts
+
+
+def recovery_options(binary, directory):
+    # CLEAR_ON_BOOT applies after a staged install is recovered on the IO thread
+    mission = Path(directory) / "mission.stg"
+    before = [HOME, (TIME, 8.75, -210.5), (TURNS, 2.5, 375.5)]
+    after = [HOME, (TIME, 260.25, -110.5), before[2]]
+    with boot(binary, directory) as link:
+        link.mav.param_set_send(1, 1, b"MIS_OPTIONS", 1, M.MAV_PARAM_TYPE_REAL32)
+        receive(link, "PARAM_VALUE")
+        transfer(link, before)
+    with boot(binary, directory, cut_after=1) as link:
+        transfer(link, after, expect_cut=True)
+    if mission.read_bytes()[2] != 253:
+        raise RuntimeError("Expected a pending staged install")
+    with boot(binary, directory) as link:
+        if "Clearing Mission" not in statustexts(link, 6):
+            raise RuntimeError("Recovery did not honour CLEAR_ON_BOOT")
+        if download(link) not in ([], [HOME]):
+            raise RuntimeError("Mission survived CLEAR_ON_BOOT after recovery")
+    with boot(binary, directory) as link:
+        if download(link) not in ([], [HOME]):
+            raise RuntimeError("Mission returned after a second reboot")
+    print("Passed CLEAR_ON_BOOT after staged recovery", flush=True)
+
+
+def internal_slot_253(binary, directory):
+    # Journal slot 253 on internal storage is a redo journal, never a staged install
+    path = Path(directory) / "eeprom.bin"
+    before = [HOME, (TIME, 8.75, -210.5), (TURNS, 2.5, 375.5)]
+    with boot(binary, directory) as link:
+        transfer(link, before)
+    image = bytearray(path.read_bytes())
+    image[1280+2] = 253
+    path.write_bytes(image)
+    with boot(binary, directory) as link:
+        texts = statustexts(link, 6)
+        if any("Mission install" in t for t in texts):
+            raise RuntimeError("Internal slot 253 treated as a staged install: %s" % texts)
+        if download(link) not in ([], [HOME]):
+            raise RuntimeError("Unrecoverable internal journal exposed a mission")
+    print("Passed internal journal slot 253", flush=True)
 
 
 def full_internal(binary, directory):
@@ -563,10 +617,12 @@ def main():
             if sd_kb > 64:
                 staged_recovery(binary, directory, args.legacy.resolve() if args.legacy else None)
                 count_persistence(binary, directory, args.legacy.resolve() if args.legacy else None)
+                recovery_options(binary, directory)
             else:
                 torn_writes(binary, directory, sd_kb, args.legacy.resolve() if args.legacy else None)
             if not sd_kb:
                 full_internal(binary, directory)
+                internal_slot_253(binary, directory)
 
 
 if __name__ == "__main__":
