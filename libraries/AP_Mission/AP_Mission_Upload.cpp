@@ -10,6 +10,10 @@
 #endif // AP_MISSION_PAGED_STORAGE
 #include <GCS_MAVLink/GCS.h>
 
+#if CONFIG_HAL_BOARD == HAL_BOARD_SITL
+#include <stdlib.h>
+#endif // CONFIG_HAL_BOARD == HAL_BOARD_SITL
+
 extern const AP_HAL::HAL& hal;
 
 // Byte two marks pending writes. Legacy firmware rejects an
@@ -472,6 +476,20 @@ AP_Mission_Storage::InstallState AP_Mission_Storage::install_poll(AP_Int16 &tota
             return InstallState::NONE;
         }
         if (job_state == InstallState::NEED_COUNT) {
+#if CONFIG_HAL_BOARD == HAL_BOARD_SITL
+            // test fault: the install stalls this long before its count is saved
+            static uint32_t stall_start_ms;
+            const char *stall = getenv("SITL_MISSION_INSTALL_STALL_MS");
+            if (stall != nullptr) {
+                if (stall_start_ms == 0) {
+                    stall_start_ms = AP_HAL::millis();
+                }
+                if (AP_HAL::millis() - stall_start_ms < strtoul(stall, nullptr, 10)) {
+                    return InstallState::RUNNING;
+                }
+                stall_start_ms = 0;
+            }
+#endif // CONFIG_HAL_BOARD == HAL_BOARD_SITL
             count = job->count();
         } else if (job_state == InstallState::RUNNING) {
             return InstallState::RUNNING;

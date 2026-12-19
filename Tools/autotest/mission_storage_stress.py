@@ -308,6 +308,13 @@ def count_persistence(binary, directory, legacy):
     print("Passed delayed and unconfirmed count persistence, 100 to 4 and 4 to 100 items", flush=True)
 
 
+def receive_long(link, msg_type, timeout):
+    msg = link.recv_match(type=msg_type, blocking=True, timeout=timeout)
+    if msg is None:
+        raise RuntimeError("Timeout waiting for %s" % msg_type)
+    return msg
+
+
 def statustexts(link, seconds=3):
     texts = []
     end = time.time() + seconds
@@ -341,6 +348,42 @@ def ack_under_pressure(binary, directory):
     with boot(binary, directory) as link:
         verify(link, after)
     print("Passed final ACK held back by transmit pressure", flush=True)
+
+
+def stalled_install(binary, directory):
+    # An install which outlives the two-minute protocol timeout: the upload is
+    # answered with an error, the job still ends cleanly and the mission is
+    # readable and replaceable without a reboot.
+    before = [HOME, (TIME, 8.75, -210.5), (TURNS, 2.5, 375.5)]
+    after = [HOME, (TIME, 260.25, -110.5), before[2]]
+    with boot(binary, directory) as link:
+        transfer(link, before)
+    with boot(binary, directory, extra_env={"SITL_MISSION_INSTALL_STALL_MS": "130000"}) as link:
+        transfer(link, after, expect_cut=True)
+        ack = receive_long(link, "MISSION_ACK", 90)
+        if ack.type != M.MAV_MISSION_ERROR:
+            raise RuntimeError("Expected a timeout error ACK, got %s" % ack)
+        end = time.time() + 60
+        while True:
+            try:
+                verify(link, after)
+                break
+            except RuntimeError:
+                # unavailable while the job runs
+                if time.time() > end:
+                    raise
+        # the next upload is accepted without a reboot; it stalls the same way
+        transfer(link, before, expect_cut=True)
+        receive_long(link, "MISSION_ACK", 90)
+        end = time.time() + 60
+        while True:
+            try:
+                verify(link, before)
+                break
+            except RuntimeError:
+                if time.time() > end:
+                    raise
+    print("Passed install outliving the protocol timeout", flush=True)
 
 
 def recovery_options(binary, directory):
@@ -643,6 +686,7 @@ def main():
                 staged_recovery(binary, directory, args.legacy.resolve() if args.legacy else None)
                 count_persistence(binary, directory, args.legacy.resolve() if args.legacy else None)
                 ack_under_pressure(binary, directory)
+                stalled_install(binary, directory)
                 recovery_options(binary, directory)
             else:
                 torn_writes(binary, directory, sd_kb, args.legacy.resolve() if args.legacy else None)
