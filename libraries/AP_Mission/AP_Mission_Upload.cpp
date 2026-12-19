@@ -44,7 +44,15 @@ bool AP_Mission::begin_upload(uint16_t count, bool partial)
     // A replacement of a paged SD mission streams to a staged file. A
     // partial one copies the items it does not change from the old file.
     // Installing takes the IO thread a while, so only with the vehicle disarmed.
-    if (count >= 1 && !hal.util->get_soft_armed() && _storage.stage_begin()) {
+    // A large SD mission is never held in RAM instead.
+    if (count >= 1 && _storage.stageable()) {
+        if (hal.util->get_soft_armed()) {
+            GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Mission upload refused while armed");
+            return false;
+        }
+        if (!_storage.stage_begin()) {
+            return false;
+        }
         upload_limit = count + unsigned(partial && count < _commands_max);
         upload_size = partial ? count : 0;
         upload_existing = count;
@@ -94,6 +102,11 @@ bool AP_Mission::stage_cmd(const Mission_Command &cmd)
         return false;
     }
     if (i != 0) {
+        if (hal.util->get_soft_armed()) {
+            // armed since the upload began: keep the active mission untouched
+            cancel_upload();
+            return false;
+        }
         auto &item = upload[i];
         item.record = pack_record(cmd);
         item.altitude_bits = cmd.wire_altitude_bits();
@@ -168,6 +181,11 @@ void AP_Mission::commit_failed()
 {
     uint32_t version;
     if (!_storage.read_version(version) || !AP_Mission_Storage::committed(version)) {
+        if (hal.util->get_soft_armed()) {
+            GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Mission upload cancelled: armed");
+            cancel_upload();
+            return false;
+        }
         _commands_max = 0;
         _cmd_total.set(0);
         GCS_SEND_TEXT(MAV_SEVERITY_ERROR, "Mission commit failed, reboot required");
@@ -197,6 +215,15 @@ AP_Mission::InstallResult AP_Mission::install_update()
         } else {
             GCS_SEND_TEXT(MAV_SEVERITY_ERROR, "Mission install incomplete, re-upload required");
         }
+bool AP_Mission::install_in_progress() const
+{
+#if AP_MISSION_PAGED_STORAGE
+    return _storage.installing();
+#else
+    return false;
+#endif // AP_MISSION_PAGED_STORAGE
+}
+
         _install_upload = false;
         return InstallResult::FAILED;
     case AP_Mission_Storage::InstallState::DONE:
@@ -283,16 +310,14 @@ static bool save_count(AP_Int16 &total, uint16_t count)
 {
     total.set(count);
     total.save_sync(true, false);
-    // only SITL storage can be told to flush: elsewhere the write is queued
-    // and flushed by the storage thread, ahead of the SD syncs which follow
-#if CONFIG_HAL_BOARD == HAL_BOARD_SITL
-    if (!hal.storage->sync()) {
-        return false;
+    const uint32_t start_ms = AP_HAL::millis();
+    while (!count_stored(total, count)) {
+        if (AP_HAL::millis() - start_ms >= AP_MISSION_COUNT_PERSIST_MS) {
+            return false;
+        }
+        hal.scheduler->delay(1);
     }
-#else
-    hal.storage->sync();
-#endif // CONFIG_HAL_BOARD == HAL_BOARD_SITL
-    return total.load() && total.get() == count;
+    return true;
 }
 
 bool AP_Mission_Storage::publish(const Journal &header, const uint8_t *data, AP_Int16 &total)
@@ -311,6 +336,26 @@ bool AP_Mission_Storage::publish(const Journal &header, const uint8_t *data, AP_
         memcpy(&record, data + offset, sizeof(record));
         if (record.id() == MAV_CMD_CONDITION_GATE) {
             target = GATE_VERSION;
+// Wait for queued parameter writes to reach storage. Storage which cannot
+// report that never confirms, so the caller fails.
+static bool storage_persisted(uint32_t timeout_ms)
+{
+    const uint32_t start_ms = AP_HAL::millis();
+    while (!hal.storage->sync()) {
+        if (AP_HAL::millis() - start_ms >= timeout_ms) {
+            return false;
+        }
+        hal.scheduler->delay(1);
+    }
+    return true;
+}
+
+// the count is known to be stored: the reload comes from the persistent copy
+static bool count_stored(AP_Int16 &total, uint16_t count)
+{
+    return hal.storage->sync() && total.load() && total.get() == count;
+}
+
             break;
         }
     }
@@ -401,10 +446,22 @@ AP_Mission_Storage::InstallState AP_Mission_Storage::install_poll(AP_Int16 &tota
         }
     }
     if (count != 0) {
-        // saved without holding the job: the IO thread waits for the answer
-        const bool ok = save_count(total, count);
+        // The IO thread waits for the answer. The write is queued by the
+        // storage thread, so poll until it is confirmed stored or time runs out.
+        const uint32_t now_ms = AP_HAL::millis();
+        if (!count_started) {
+            total.set(count);
+            total.save_sync(true, false);
+            count_started = true;
+            count_start_ms = now_ms;
+        }
+        const bool stored = count_stored(total, count);
+        if (!stored && now_ms - count_start_ms < AP_MISSION_COUNT_PERSIST_MS) {
+            return InstallState::RUNNING;
+        }
+        count_started = false;
         WITH_SEMAPHORE(job_sem);
-        job->count_saved(ok);
+        job->count_saved(stored);
         job_state = InstallState::RUNNING;
         return InstallState::RUNNING;
     }
@@ -599,7 +656,7 @@ bool AP_Mission_Storage::commit(const Item *items, uint16_t count, AP_Int16 &tot
     const bool fits = slot < IN_PLACE && cost + header.changed() <= end;
     const uint8_t tag = on_sd ? SD_FILE : (fits ? slot : IN_PLACE);
     uint32_t version;
-    const bool ok = read_version(version) && committed(version) && sync() && hal.storage->sync() &&
+    const bool ok = read_version(version) && committed(version) && sync() && storage_persisted(AP_MISSION_COUNT_PERSIST_MS) &&
                     (tag == IN_PLACE || journal_io(tag, header, data, true)) &&
                     set_version(version | (uint32_t(tag) << 16)) && sync() &&
                     (tag != IN_PLACE || save_count(total, 0)) &&

@@ -15,8 +15,10 @@ from pymavlink import mavutil
 
 
 @contextmanager
-def boot(binary, directory, cut_power=False, instance=71, flash=False, cut_after=None, model="plane"):
+def boot(binary, directory, cut_power=False, instance=71, flash=False, cut_after=None, model="plane", sync_fault=None):
     env = os.environ.copy()
+    if sync_fault is not None:
+        env["SITL_STORAGE_SYNC_FAULT"] = str(sync_fault)
     if cut_after is not None:
         env["SITL_STORAGE_CUT_AFTER"] = str(cut_after)
     extra = ["--set-storage-posix-enabled", "0", "--set-storage-flash-enabled", "1"] if flash else []

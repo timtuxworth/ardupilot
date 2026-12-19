@@ -98,6 +98,8 @@ public:
 
     // Stream a full replacement of a paged SD mission into the staged file.
     // Only one at a time; items must arrive in order from 1.
+    // true for a mission which is replaced through a staged image
+    bool stageable() const { return paged != nullptr && on_sd; }
     bool stage_begin();
     bool stage_item(uint16_t index, const Record &record, const Extension *extension, uint32_t altitude_bits);
     // Hand the finished image to the IO thread to verify and install; the
@@ -190,3 +192,5 @@ private:
     bool prepare_file(AP_Mission_FilePageIO &io, uint32_t size, uint16_t count);
 #endif // AP_MISSION_PAGED_STORAGE
 };
+    bool count_started;
+    uint32_t count_start_ms;

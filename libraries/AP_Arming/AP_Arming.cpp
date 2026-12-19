@@ -949,6 +949,12 @@ bool AP_Arming::manual_transmitter_checks(bool report)
 bool AP_Arming::mission_checks(bool report)
 {
     AP_Mission &mission = AP::mission();
+#if AP_MISSION_ATOMIC_UPLOAD
+    if (check_enabled(Check::MISSION) && mission.install_in_progress()) {
+        check_failed(Check::MISSION, report, "Mission install in progress");
+        return false;
+    }
+#endif // AP_MISSION_ATOMIC_UPLOAD
     if (check_enabled(Check::MISSION)) {
         uint16_t bad_item;
         switch (mission.index_failure(bad_item)) {

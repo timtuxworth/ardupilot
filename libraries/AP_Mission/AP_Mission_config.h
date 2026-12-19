@@ -63,6 +63,11 @@
 #define AP_MISSION_ATOMIC_UPLOAD (AP_MISSION_EXTENSIONS_ENABLED && CONFIG_HAL_BOARD == HAL_BOARD_SITL)
 #endif // AP_MISSION_ATOMIC_UPLOAD
 
+#ifndef AP_MISSION_COUNT_PERSIST_MS
+// longest to wait for the saved mission count to reach storage
+#define AP_MISSION_COUNT_PERSIST_MS 5000
+#endif // AP_MISSION_COUNT_PERSIST_MS
+
 #ifndef AP_MISSION_INSTALL_SLICE_US
 // longest the IO thread works on installing a staged mission before other IO runs
 #define AP_MISSION_INSTALL_SLICE_US 2000

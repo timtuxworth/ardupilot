@@ -268,6 +268,44 @@ def staged_recovery(binary, directory, legacy):
     print("Passed pending marker with a damaged or missing staged image", flush=True)
 
 
+def count_persistence(binary, directory, legacy):
+    # A staged install clears its pending marker only once the saved count is
+    # confirmed stored. A slow confirmation delays the ACK, a missing one fails
+    # the upload and leaves the install pending for the next boot to finish.
+    big = [HOME] + [(TIME, 1.0 + i, 2.0) for i in range(99)]
+    small = [HOME, (TIME, 8.75, -210.5), (TURNS, 2.5, 375.5), (TIME, 2.0, 2.0)]
+    for before, after in ((big, small), (small, big)):
+        with boot(binary, directory) as link:
+            transfer(link, before)
+        with boot(binary, directory, sync_fault=40) as link:
+            transfer(link, after)
+            verify(link, after)
+        with boot(binary, directory) as link:
+            verify(link, after)
+            transfer(link, before)
+        with boot(binary, directory, sync_fault="fail") as link:
+            transfer(link, after, expected_ack=M.MAV_MISSION_ERROR)
+        with boot(binary, directory) as link:
+            verify(link, after)
+        with boot(binary, directory) as link:
+            verify(link, after)
+        if not legacy:
+            continue
+        # Older firmware booting at that boundary sees no mixture. It discards
+        # the pending mission, which a later boot finds empty.
+        with boot(binary, directory) as link:
+            transfer(link, before)
+        with boot(binary, directory, sync_fault="fail") as link:
+            transfer(link, after, expected_ack=M.MAV_MISSION_ERROR)
+        with boot(legacy, directory) as link:
+            if download(link) not in ([], [HOME]):
+                raise RuntimeError("Legacy reader loaded an unconfirmed install")
+        with boot(binary, directory) as link:
+            if download(link) not in ([], [HOME]):
+                raise RuntimeError("Mission mixed after an older boot")
+    print("Passed delayed and unconfirmed count persistence, 100 to 4 and 4 to 100 items", flush=True)
+
+
 def full_internal(binary, directory):
     # No second copy fits. Legacy firmware must never see a mixture.
     path = Path(directory) / "eeprom.bin"
@@ -524,6 +562,7 @@ def main():
             interruption(binary, directory)
             if sd_kb > 64:
                 staged_recovery(binary, directory, args.legacy.resolve() if args.legacy else None)
+                count_persistence(binary, directory, args.legacy.resolve() if args.legacy else None)
             else:
                 torn_writes(binary, directory, sd_kb, args.legacy.resolve() if args.legacy else None)
             if not sd_kb:

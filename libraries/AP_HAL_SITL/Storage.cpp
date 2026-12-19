@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <stdio.h>
+#include <string.h>
 
 #ifndef HAL_STORAGE_FILE
 #if APM_BUILD_TYPE(APM_BUILD_Replay)
@@ -378,6 +379,14 @@ bool Storage::_flash_erase_ok(void)
 
 bool Storage::sync()
 {
+    // Fault injection: "fail" never confirms persistence, a number is how many
+    // calls fail before it is confirmed, as when a flush is slow.
+    static unsigned faulted;
+    if (const char *fault = getenv("SITL_STORAGE_SYNC_FAULT")) {
+        if (strcmp(fault, "fail") == 0 || faulted++ < strtoul(fault, nullptr, 10)) {
+            return false;
+        }
+    }
     // Fault injection for restart tests. Exit without normal teardown
     // immediately after the requested successful durability barrier.
     static unsigned barriers;

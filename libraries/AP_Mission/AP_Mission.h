@@ -644,6 +644,8 @@ public:
     InstallResult install_update();
     bool install_running() const { return _install_upload; }
     uint16_t upload_count() const { return upload_size; }
+    // true while a staged install is changing the mission file
+    bool install_in_progress() const;
 #endif
 
     /// num_commands_max - returns maximum number of commands that can be stored
