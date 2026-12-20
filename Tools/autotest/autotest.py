@@ -27,6 +27,9 @@ if "pymavlink" in sys.modules:
     raise RuntimeError("pymavlink was imported before modules/mavlink was put first on the path")
 else:
     pymavlink_dir = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "modules", "mavlink")
+    if not os.path.exists(os.path.join(pymavlink_dir, "pymavlink", "mavutil.py")):
+        raise RuntimeError("modules/mavlink and its pymavlink submodule are not initialised, "
+                           "run: git submodule update --init --recursive")
     sys.path.insert(0, pymavlink_dir)
     import pymavlink_dialects
     pymavlink_dialects.refresh(pymavlink_dir)
