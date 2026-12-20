@@ -6,7 +6,6 @@ Keep the Python dialect modules of the in-tree pymavlink up to date.
 import contextlib
 import fcntl
 import glob
-import importlib.util
 import io
 import os
 import tempfile
@@ -31,15 +30,21 @@ def generate(pymavlink_dir, subdir, name, wire_protocol):
             ok = mavgen(Opts(partial, wire_protocol, language="Python3"), [definitions])
         if not ok:
             raise RuntimeError("could not generate %s" % dialect)
+        # the cached bytecode, wherever it is, is only valid for the source's mtime in whole seconds and its
+        # size, so make sure a same-size regeneration in the same second does not match it
+        if os.path.exists(dialect):
+            previous = os.path.getmtime(dialect)
+            if int(os.path.getmtime(partial)) <= int(previous):
+                os.utime(partial, (previous + 1, previous + 1))
         os.replace(partial, dialect)
-    # a regeneration in the same second as the previous module, with the same size, would
-    # otherwise still match the cached bytecode
-    pycs = glob.glob(os.path.join(glob.escape(dialects), subdir, "__pycache__", name + ".*.pyc"))
-    # PYTHONPYCACHEPREFIX keeps the bytecode away from the adjacent __pycache__
-    pycs.append(importlib.util.cache_from_source(dialect))
-    for pyc in pycs:
-        if os.path.exists(pyc):
-            os.unlink(pyc)
+
+
+def newest_source(pymavlink_dir):
+    """the modification time of the newest message definition or generator source"""
+    definitions = os.path.join(pymavlink_dir, "message_definitions", "v1.0")
+    sources = glob.glob(os.path.join(glob.escape(definitions), "*.xml"))
+    sources += [os.path.join(pymavlink_dir, "pymavlink", "generator", name) for name in GENERATOR_SOURCES]
+    return max(os.path.getmtime(source) for source in sources)
 
 
 def refresh(pymavlink_dir):
@@ -48,11 +53,9 @@ def refresh(pymavlink_dir):
     messages.  Generate the "all" dialect, and the one named by MAVLINK_DIALECT, if it is
     missing or older than the message definitions or the generator.
     The lock on the dialects directory stops two autotest processes starting together
-    from importing a half written file."""
+    from importing a half written file.  Returns the modification time of the newest source."""
     definitions = os.path.join(pymavlink_dir, "message_definitions", "v1.0")
-    sources = glob.glob(os.path.join(glob.escape(definitions), "*.xml"))
-    sources += [os.path.join(pymavlink_dir, "pymavlink", "generator", name) for name in GENERATOR_SOURCES]
-    newest = max(os.path.getmtime(source) for source in sources)
+    newest = newest_source(pymavlink_dir)
     names = {"all", os.environ.get("MAVLINK_DIALECT", "all")}
     dialects = os.path.join(pymavlink_dir, "pymavlink", "dialects")
     fd = os.open(dialects, os.O_RDONLY)
@@ -67,3 +70,4 @@ def refresh(pymavlink_dir):
                     generate(pymavlink_dir, subdir, name, wire_protocol)
     finally:
         os.close(fd)
+    return newest
