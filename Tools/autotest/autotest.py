@@ -32,7 +32,8 @@ else:
                            "run: git submodule update --init --recursive")
     sys.path.insert(0, pymavlink_dir)
     import pymavlink_dialects
-    pymavlink_sources_mtime = pymavlink_dialects.refresh(pymavlink_dir)
+    pymavlink_dialects.refresh(pymavlink_dir)
+    pymavlink_state = pymavlink_dialects.submodule_state(pymavlink_dir)
 
 from pymavlink.generator import mavtemplate
 
@@ -795,9 +796,9 @@ def run_tests(steps):
         print(">>>> RUNNING STEP: %s at %s" % (step, time.asctime()))
         try:
             success = run_step(step)
-            if step.startswith("build.") and pymavlink_dialects.newest_source(pymavlink_dir) > pymavlink_sources_mtime:
-                print("The build updated modules/mavlink after autotest loaded pymavlink; restart autotest "
-                      "so that it uses the updated pymavlink")
+            if step.startswith("build.") and pymavlink_state != pymavlink_dialects.submodule_state(pymavlink_dir):
+                print("The build moved modules/mavlink to a different commit after autotest loaded pymavlink; "
+                      "restart autotest so that it uses the updated pymavlink")
                 sys.exit(1)
             testinstance = None
             if isinstance(success, tuple):
