@@ -28327,7 +28327,7 @@ return update()
             self.wait_statustext("frame param1=4 sysid=%u signed=false conf=0" % old_srcSystem, check_context=True)
         finally:
             self.mav.mav.srcSystem = old_srcSystem
-            self.mav.mav.signing.sign_outgoing = False
+            self.mav.disable_signing()
 
     def LuaParamLockdown(self):
         '''test param-lockdown.lua applet'''

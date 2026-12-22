@@ -2319,7 +2319,7 @@ local function mavlink_receiver()
       get a NAMED_VALUE_FLOAT incoming message, handling jitter correction
    --]]
    function self.get_named_value_float()
-      local frame,_,timestamp_ms = mavlink.receive_message()
+      local frame,_,timestamp_ms = mavlink:receive_message()
       if frame then
          local parsed_msg = mavlink_msgs.decode_frame(frame, msg_map)
          if (parsed_msg ~= nil) and (parsed_msg.header.msgid == NAMED_VALUE_FLOAT_msgid) then

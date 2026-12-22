@@ -123,7 +123,7 @@ function mavport:_receive()
     local msg, chan
     while true do
         local frame
-        frame, chan = mavlink.receive_message()
+        frame, chan = mavlink:receive_message()
         if not frame then return end -- no new messages
 
         -- decode message and handle if it's for us

@@ -158,8 +158,6 @@ int lua_mavlink_receive_chan(lua_State *L) {
 }
 
 int lua_mavlink_receive_message(lua_State *L) {
-    fix_dot_access_never_add_another_call(L, "mavlink");
-
     binding_argcheck(L, 1);
 
     struct AP_Scripting::mavlink_msg entry;
