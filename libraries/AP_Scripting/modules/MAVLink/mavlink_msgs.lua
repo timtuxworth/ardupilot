@@ -268,6 +268,10 @@ function mavlink_msgs.decode_frame(frame, msg_map)
     -- we don't know how to decode this message, bail on it
     return nil
   end
+  if message_map.id ~= header.msgid then
+    -- msg_map names a module for a different message, which could share the crc extra
+    return nil
+  end
 
   local payload_end = header_len + header.payload_length
   header.checksum = string.unpack("<I2", frame, payload_end + 1)
