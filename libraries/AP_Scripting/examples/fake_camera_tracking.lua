@@ -104,7 +104,7 @@ end
 
 -- Check a command long message for a relevant message interval command
 local function handle_command_long(chan, msg)
-  if msg.msgid ~= COMMAND_LONG_ID then
+  if msg.header.msgid ~= COMMAND_LONG_ID then
     return
   end
   if msg.command ~= MAV_CMD_SET_MESSAGE_INTERVAL then

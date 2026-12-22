@@ -27,12 +27,12 @@ for flags=0,7 do
   local payload = string.pack('<fffffffHBBB', 1,2,3,4,5,6,7,300, flags & 4 ~= 0 and 255 or target, 250, 1)
   local frame = frame_v2(flags, source, target, payload, 76, 152)
   local msg = assert(mav.decode_frame(frame, msg_map))
-  assert(msg.sysid == source and msg.command == 300)
-  assert(msg.compid == 11 and msg.confirmation == 1)
-  assert(msg.target_sysid == nil or msg.target_sysid == target)
-  assert((msg.target_sysid ~= nil) == (flags & 4 ~= 0))
+  assert(msg.header.sysid == source and msg.command == 300)
+  assert(msg.header.compid == 11 and msg.confirmation == 1)
+  assert(msg.header.target_sysid == nil or msg.header.target_sysid == target)
+  assert((msg.header.target_sysid ~= nil) == (flags & 4 ~= 0))
   assert(msg.target_component == 250)
-  assert((msg.signature ~= nil) == (flags & 1 ~= 0))
+  assert((msg.header.signature ~= nil) == (flags & 1 ~= 0))
   -- unknown incompatibility flags, a bad checksum, a bad payload and bad lengths are rejected
   assert(mav.decode_frame(frame:sub(1, 2) .. string.char(frame:byte(3) | 128) .. frame:sub(4), msg_map) == nil)
   local ck = #frame - (flags & 1 ~= 0 and 13 or 0) - 1
@@ -47,7 +47,7 @@ end
 do
   local payload = string.pack('<fffffffHBBB', 1,2,3,4,5,6,7,300,7,250,0)
   local msg = assert(mav.decode_frame(frame_v2(0, 42, 7, payload:sub(1, -2), 76, 152), msg_map))
-  assert(msg.confirmation == 0 and msg.target_component == 250 and msg.payload_length == #payload - 1)
+  assert(msg.confirmation == 0 and msg.target_component == 250 and msg.header.payload_length == #payload - 1)
 end
 -- MAVLink 1 messages have a different wire header
 do
@@ -55,7 +55,7 @@ do
   local wire = string.pack('<BBBBB', #payload, 0, 42, 11, 76) .. payload
   local frame = string.char(254) .. wire .. string.pack('<I2', mav.generateCRC(wire .. string.char(152)))
   local msg = assert(mav.decode_frame(frame, msg_map))
-  assert(msg.protocol_version == 1 and msg.command == 300 and msg.sysid == 42)
+  assert(msg.header.protocol_version == 1 and msg.command == 300 and msg.header.sysid == 42)
 end
 -- Legacy C storage is 291 bytes, regardless of MAVLink wire version.
 local legacy_payload = string.pack('<fffffffHBBB', 1,2,3,4,5,6,7,300,7,250,1)

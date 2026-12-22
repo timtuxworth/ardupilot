@@ -219,7 +219,7 @@ local function update()
         if parsed_msg ~= nil then
             param_error = handle_param_set(parsed_msg.param_id, parsed_msg.param_value)
             if param_error ~= 0 then
-               sysid, compid = parsed_msg.sysid, parsed_msg.compid
+               sysid, compid = parsed_msg.header.sysid, parsed_msg.header.compid
                send_param_error_response(chan, sysid, compid, parsed_msg.param_id, param_error)
             end
         end

@@ -18,8 +18,8 @@ function update()
     if frame then
         gcs:send_text(6, string.format("Received message on channel %d at %s", chan, tostring(timestamp_ms)))
         local parsed_msg = mavlink_msgs.decode_frame(frame, msg_map)
-        if parsed_msg.msgid == heartbeat_msgid then
-            gcs:send_text(6, string.format("Received heartbeat from %d", parsed_msg.sysid))
+        if parsed_msg.header.msgid == heartbeat_msgid then
+            gcs:send_text(6, string.format("Received heartbeat from %d", parsed_msg.header.sysid))
         end
     else
         gcs:send_text(6, "No heartbeat received")

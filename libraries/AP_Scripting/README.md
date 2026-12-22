@@ -58,6 +58,16 @@ MAVLink wire frame, as it would be sent over a serial link, including any signat
 `mavlink_msgs.decode_frame(frame, msg_map)` from the `MAVLink` module, which checks the CRC. This supports
 32-bit system IDs and does not depend on the layout of any structure in the firmware.
 
+The decoded message has the payload fields at the top level and the frame header fields in `header`, so a
+payload field with the same name as a header field, such as `seq` in `MISSION_CURRENT`, does not replace one:
+
+```lua
+local msg = mavlink_msgs.decode_frame(frame, msg_map)
+if msg and msg.header.msgid == COMMAND_LONG_ID then
+    gcs:send_text(6, string.format("command %d from system %d", msg.command, msg.header.sysid))
+end
+```
+
 `mavlink:receive_chan()` is deprecated, it will be removed in a future release. It returns the bytes
 of a C structure with an 8-bit system ID, decoded by `mavlink_msgs.decode`. Messages from system IDs
 above 255, or using the extended 32-bit source or target headers, can not be represented and are

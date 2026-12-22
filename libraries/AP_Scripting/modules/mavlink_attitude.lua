@@ -111,7 +111,7 @@ function MAVLinkAttitude.mavlink_attitude_receiver()
           local parsed_msg = mavlink_msgs.decode_frame(frame, msg_map)
 
           if parsed_msg ~= nil then
-               local sysid = parsed_msg.sysid
+               local sysid = parsed_msg.header.sysid
              local attitude = {}
              attitude.timestamp_ms = jitter_correction.correct_offboard_timestamp_msec(parsed_msg.time_boot_ms, timestamp_ms:toint())
              if attitude.timestamp_ms == nil  -- not sure why this can happen but it can, so need to let the caller know to not use the results

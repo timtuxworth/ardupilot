@@ -40,7 +40,7 @@ function update()
         if (parsed_msg ~= nil) then
 
             local result
-            if parsed_msg.msgid == COMMAND_LONG_ID then
+            if parsed_msg.header.msgid == COMMAND_LONG_ID then
                 result = handle_command_long(parsed_msg)
             end
 
@@ -52,10 +52,10 @@ function update()
                 ack.progress = 0
                 ack.result_param2 = 0
                 ack.target_system = 0 -- send_chan supplies the full target below
-                ack.target_component = parsed_msg.compid
+                ack.target_component = parsed_msg.header.compid
 
                 local msgid, payload = mavlink_msgs.encode("COMMAND_ACK", ack)
-                mavlink:send_chan(chan, msgid, payload, parsed_msg.sysid)
+                mavlink:send_chan(chan, msgid, payload, parsed_msg.header.sysid)
             end
         end
     end

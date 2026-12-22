@@ -4118,6 +4118,7 @@ function mavlink:register_rx_msgid(msg_id) end
 
 -- receives a mavlink message marked for receive using mavlink:register_rx_msgid, as a MAVLink wire frame as it would be sent over a serial link, including the signature if signed.
 -- Decode the result using mavlink_msgs.decode_frame(frame, msg_map), this does not depend on the layout of a structure in the firmware and supports 32-bit system IDs.
+-- The decoded message has the payload fields, and the header fields (sysid, compid, msgid, seq, ...) in its header table.
 ---@return string|nil -- MAVLink 1 or 2 frame
 ---@return number -- mavlink channel
 ---@return uint32_t_ud -- receive_timestamp

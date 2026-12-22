@@ -28286,7 +28286,8 @@ local function update()
         local msg = msgs.decode_frame(frame, {[76]='COMMAND_LONG'})
         if msg and msg.command == 31002 then
             gcs:send_text(6, string.format("frame param1=%d sysid=%d signed=%s conf=%d",
-                                           msg.param1, msg.sysid, tostring(msg.signature ~= nil), msg.confirmation))
+                                           msg.param1, msg.header.sysid, tostring(msg.header.signature ~= nil),
+                                           msg.confirmation))
         end
     end
     return update, 20
