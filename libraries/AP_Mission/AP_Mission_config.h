@@ -24,3 +24,36 @@
 #ifndef AP_MISSION_GLOBAL_INT_FRAMES_ENABLED
 #define AP_MISSION_GLOBAL_INT_FRAMES_ENABLED HAL_MAVLINK_BINDINGS_ENABLED
 #endif  // AP_MISSION_GLOBAL_INT_FRAMES_ENABLED
+
+// store commands that do not fit a legacy record (16-bit ids with a
+// location, exact parameters). Boards with 1MB of flash or less keep
+// the legacy records only.
+#ifndef AP_MISSION_EXTENSIONS_ENABLED
+#define AP_MISSION_EXTENSIONS_ENABLED (HAL_PROGRAM_SIZE_LIMIT_KB > 1024)
+#endif
+
+// answer questions about the mission contents from an index built in the
+// background, instead of reading every command each time
+#ifndef AP_MISSION_INDEX_ENABLED
+#define AP_MISSION_INDEX_ENABLED (AP_MISSION_ENABLED && HAL_PROGRAM_SIZE_LIMIT_KB > 1024)
+#endif
+
+#ifndef AP_MISSION_INDEX_LIST_MAX
+// positions remembered per kind of command in the mission index
+#define AP_MISSION_INDEX_LIST_MAX 16
+#endif // AP_MISSION_INDEX_LIST_MAX
+
+#ifndef AP_MISSION_INDEX_STEP_ITEMS
+// commands indexed between checks of the time budget
+#define AP_MISSION_INDEX_STEP_ITEMS 16
+#endif // AP_MISSION_INDEX_STEP_ITEMS
+
+#ifndef AP_MISSION_INDEX_DISARMED_US
+// time one index_update() call may spend building the index when disarmed
+#define AP_MISSION_INDEX_DISARMED_US 4000
+#endif // AP_MISSION_INDEX_DISARMED_US
+
+#ifndef AP_MISSION_INDEX_ARMED_US
+// and when armed
+#define AP_MISSION_INDEX_ARMED_US 300
+#endif // AP_MISSION_INDEX_ARMED_US
