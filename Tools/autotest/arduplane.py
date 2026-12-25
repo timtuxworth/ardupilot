@@ -7525,7 +7525,7 @@ return update()
         self.arm_vehicle()
         self.wait_current_waypoint(2)
         self.wait_current_waypoint(3, timeout=180)
-        distance = self.get_distance(self.mav.location(), target)
+        distance = self.get_distance(self.get_location(frame=AltFrame.ABOVE_HOME), target)
         if not 420 < distance < 540:
             raise NotAchievedException("Unexpected acceptance distance %fm" % distance)
         self.fly_home_land_and_disarm(timeout=180)
