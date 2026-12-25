@@ -3389,29 +3389,26 @@ uint16_t AP_Mission::get_landing_sequence_start(const Location &current_loc)
     uint16_t landing_start_index = 0;
     float min_distance = -1;
 
+    // the indexed positions, unless there are too many to list
+    const AP_Mission_Index::List *listed = nullptr;
 #if AP_MISSION_INDEX_ENABLED
     // The index is still being built for a new mission
     if (index_pending()) {
         return 0;
     }
-    const auto &land_starts = _index.land_starts();
-    if (land_starts.overflow) {
-        // the list is not complete, so the nearest may be missing
-        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Over %u DO_LAND_START items", unsigned(AP_MISSION_INDEX_LIST_MAX));
-        return 0;
+    if (!_index.land_starts().overflow) {
+        listed = &_index.land_starts();
     }
+#endif // AP_MISSION_INDEX_ENABLED
 
-    // Go through the landing start commands looking for the nearest
-    for (uint8_t n = 0; n < land_starts.count; n++) {
-        const uint16_t i = land_starts.item[n];
-#else
-    // Go through mission looking for nearest landing start command
-    const auto count = num_commands();
-    for (uint16_t i = 1; i < count; i++) {
-        if (get_command_id(i) != uint16_t(MAV_CMD_DO_LAND_START)) {
+    // Go through the landing start commands looking for the nearest,
+    // scanning the mission when the index cannot list them all
+    const uint16_t count = listed != nullptr ? listed->count : num_commands();
+    for (uint16_t n = listed != nullptr ? 0 : 1; n < count; n++) {
+        const uint16_t i = listed != nullptr ? listed->item[n] : n;
+        if (listed == nullptr && get_command_id(i) != uint16_t(MAV_CMD_DO_LAND_START)) {
             continue;
         }
-#endif // AP_MISSION_INDEX_ENABLED
         Mission_Command tmp;
         if (!read_cmd_from_storage(i, tmp)) {
             continue;
@@ -3482,27 +3479,26 @@ bool AP_Mission::jump_to_closest_mission_leg(const Location &current_loc)
     // This defines the maximum number of waypoints that will be searched, this limits the worst case runtime
     uint16_t search_remaining = 1000;
 
+    // the indexed positions, unless there are too many to list
+    const AP_Mission_Index::List *listed = nullptr;
 #if AP_MISSION_INDEX_ENABLED
     // The index is still being built for a new mission
     if (index_pending()) {
         return false;
     }
-    const auto &return_paths = _index.return_paths();
-    if (return_paths.overflow) {
-        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Over %u DO_RETURN_PATH_START items", unsigned(AP_MISSION_INDEX_LIST_MAX));
-        return false;
+    if (!_index.return_paths().overflow) {
+        listed = &_index.return_paths();
     }
+#endif // AP_MISSION_INDEX_ENABLED
 
-    // Go through each DO_RETURN_PATH_START
-    for (uint8_t n = 0; n < return_paths.count; n++) {
-        const uint16_t i = return_paths.item[n];
-#else
-    // Go through mission and check each DO_RETURN_PATH_START
-    for (uint16_t i = 1; i < num_commands(); i++) {
-        if (get_command_id(i) != uint16_t(MAV_CMD_DO_RETURN_PATH_START)) {
+    // Go through each DO_RETURN_PATH_START, scanning the mission when the
+    // index cannot list them all
+    const uint16_t count = listed != nullptr ? listed->count : num_commands();
+    for (uint16_t n = listed != nullptr ? 0 : 1; n < count; n++) {
+        const uint16_t i = listed != nullptr ? listed->item[n] : n;
+        if (listed == nullptr && get_command_id(i) != uint16_t(MAV_CMD_DO_RETURN_PATH_START)) {
             continue;
         }
-#endif // AP_MISSION_INDEX_ENABLED
         uint16_t tmp_index;
         uint16_t tmp_leg_start_index;
         Location tmp_rejoin_loc;

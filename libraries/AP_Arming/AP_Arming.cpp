@@ -958,12 +958,6 @@ bool AP_Arming::mission_checks(bool report)
         case AP_Mission_Index::Failure::UNREADABLE_ITEM:
             check_failed(Check::MISSION, report, "Mission item %u unreadable", unsigned(bad_item));
             return false;
-        case AP_Mission_Index::Failure::TOO_MANY_LAND_STARTS:
-            check_failed(Check::MISSION, report, "Over %u DO_LAND_START items", unsigned(AP_MISSION_INDEX_LIST_MAX));
-            return false;
-        case AP_Mission_Index::Failure::TOO_MANY_RETURN_PATHS:
-            check_failed(Check::MISSION, report, "Over %u DO_RETURN_PATH_START items", unsigned(AP_MISSION_INDEX_LIST_MAX));
-            return false;
         }
     }
 #endif // AP_MISSION_INDEX_ENABLED

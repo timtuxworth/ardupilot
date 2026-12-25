@@ -7877,6 +7877,31 @@ return update()
         self.wait_current_waypoint(count + 2)
         self.disarm_vehicle(force=True)
 
+    def MissionManyLandStarts(self):
+        '''more DO_LAND_START items than the index lists still arm and reach the landing sequence'''
+        m = mavutil.mavlink
+        self.set_parameter("RTL_AUTOLAND", 2)  # land at the DO_LAND_START straight away
+        entries = [
+            (m.MAV_CMD_NAV_TAKEOFF, 0, 0, 30),
+            (m.MAV_CMD_NAV_LOITER_UNLIM, 0, 0, 30),
+        ]
+        # the nearest of 20 is the last, which is past the end of the index list
+        for i in range(20):
+            north = 300 + 10 * (19 - i)
+            entries.append((m.MAV_CMD_DO_LAND_START, north, 100, 30))
+            entries.append((m.MAV_CMD_NAV_WAYPOINT, north, 100, 30))
+        entries.append((m.MAV_CMD_NAV_LAND, 300, 0, 0))
+        self.upload_simple_relhome_mission(entries)
+        self.change_mode('AUTO')
+        self.wait_ready_to_arm()
+        self.arm_vehicle()
+        self.wait_current_waypoint(2)
+        self.change_mode('RTL')
+        self.wait_text("Landing sequence start", timeout=30)
+        self.wait_mode('AUTO', timeout=30)
+        self.wait_current_waypoint(42, timeout=30)
+        self.disarm_vehicle(force=True)
+
     def MissionIndexFollowsEdits(self):
         '''pre-arm mission checks follow single item edits'''
         self.install_test_script_context("mission_index_edit.lua")
@@ -7914,8 +7939,6 @@ return update()
         items = [(mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 100, 0, 50)]
         items += [(mavutil.mavlink.MAV_CMD_DO_LAND_START, 0, 0, 0)] * 17
         self.upload_simple_relhome_mission(items)
-        self.assert_prearm_failure("Over 16 DO_LAND_START items", other_prearm_failures_fatal=False)
-        self.upload_simple_relhome_mission(items[:17])
         self.wait_ready_to_arm()
 
     def MissionInternalCapacity(self):
@@ -17115,6 +17138,7 @@ return update, 200
             self.AerobaticsScripting,
             self.MANUAL_CONTROL,
             self.MissionInternalCapacity,
+            self.MissionManyLandStarts,
             self.MissionIndexFollowsEdits,
             self.RTLWhileMissionIndexing,
             self.SDCardWPTest,

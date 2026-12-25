@@ -42,8 +42,6 @@ public:
     enum class Failure : uint8_t {
         NONE,
         UNREADABLE_ITEM,
-        TOO_MANY_LAND_STARTS,
-        TOO_MANY_RETURN_PATHS,
     };
 
     // positions of the commands of one kind, in ascending order
