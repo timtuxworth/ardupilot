@@ -1039,6 +1039,11 @@ bool AP_Arming::mission_checks(bool report)
         }
     }
 
+    if (check_enabled(Check::MISSION) && mission.unknown_format()) {
+        check_failed(Check::MISSION, report, "Mission format unknown: clear it");
+        return false;
+    }
+
 #if AP_SDCARD_STORAGE_ENABLED
     if (check_enabled(Check::MISSION) &&
         (mission.failed_sdcard_storage() || StorageManager::storage_failed())) {

@@ -636,8 +636,13 @@ public:
 
     /// num_commands_max - returns maximum number of commands that can be stored
     uint16_t num_commands_max() const {
-        return _commands_max;
+        // a clear or a whole new mission may reinitialise storage of an unknown format
+        return _unknown_format ? _storage.capacity() : _commands_max;
     }
+
+    // true if the storage holds a format this firmware does not know. It is
+    // reinitialised by a clear or an upload of a whole mission.
+    bool unknown_format() const { return _unknown_format; }
 
     // Present - returns true if there is a mission currently loaded, ignoring home which is stored in index 0
     bool present() const { return _cmd_total > 1; }
@@ -1063,6 +1068,9 @@ private:
     /// check_eeprom_version - checks version of missions stored in eeprom matches this library
     bool check_eeprom_version();
 
+    // set a known version and an empty mission in storage of an unknown format
+    bool reinitialise_storage();
+
     // drop the wide-location marker from the version word when no such command remains.
     // Only at start up, when earlier writes have reached the medium.
     void update_wide_marker();
@@ -1143,6 +1151,8 @@ private:
 
     // maximum number of commands that will fit in storage
     uint16_t _commands_max;
+
+    bool _unknown_format;
 
 #if AP_SDCARD_STORAGE_ENABLED
     bool _failed_sdcard_storage;

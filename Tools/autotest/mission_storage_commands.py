@@ -156,6 +156,58 @@ def unsupported(old, new, sd_kb, instance):
     print("Unsupported command checks passed")
 
 
+def corrupt_version(directory):
+    path = Path(directory) / "mission.stg"
+    data = bytearray(path.read_bytes())
+    data[:4] = struct.pack("<I", 0x12345678)
+    path.write_bytes(data)
+
+
+def prearm_text(link, wanted):
+    link.mav.command_long_send(1, 1, M.MAV_CMD_COMPONENT_ARM_DISARM, 0, 1, 0, 0, 0, 0, 0, 0)
+    end = time.time() + 10
+    while time.time() < end:
+        msg = link.recv_match(type="STATUSTEXT", blocking=True, timeout=1)
+        if msg is not None and wanted in msg.text:
+            return True
+    return False
+
+
+def unknown_version(old, new, sd_kb, instance):
+    if not sd_kb:
+        raise RuntimeError("Needs the SD file: use --storage 64")
+    boot = functools.partial(start_sitl, instance=instance)
+    with tempfile.TemporaryDirectory() as directory:
+        with boot(old, directory) as link:
+            link.mav.param_set_send(1, 1, b"BRD_SD_MISSION", sd_kb, M.MAV_PARAM_TYPE_REAL32)
+            receive(link, "PARAM_VALUE")
+        for how in ("clear", "upload"):
+            print("Unknown version, then %s" % how, flush=True)
+            with boot(new, directory) as link:
+                upload(link, PLAIN)
+                check(link, PLAIN)
+            time.sleep(1)
+            corrupt_version(directory)
+            with boot(new, directory) as link:
+                link.mav.mission_request_list_send(1, 1)
+                if receive(link, "MISSION_COUNT").count > 1:
+                    raise RuntimeError("Unknown format reported items")
+                if not prearm_text(link, "Mission format unknown"):
+                    raise RuntimeError("Arming did not report the unknown format")
+                if how == "clear":
+                    link.mav.mission_clear_all_send(1, 1)
+                    ack = receive(link, "MISSION_ACK")
+                    if ack.type != M.MAV_MISSION_ACCEPTED:
+                        raise RuntimeError(ack)
+                upload(link, PLAIN)
+                check(link, PLAIN)
+            with boot(new, directory) as link:
+                check(link, PLAIN)
+            with boot(old, directory) as link:
+                check(link, PLAIN)
+    print("Unknown version checks passed")
+
+
 def exercise(old, new, sd_kb, instance):
     boot = functools.partial(start_sitl, instance=instance)
     with tempfile.TemporaryDirectory() as directory:
@@ -197,7 +249,7 @@ if __name__ == "__main__":
     parser.add_argument("new", type=Path)
     parser.add_argument("--storage", type=int, choices=(0, 64), default=0)
     parser.add_argument("--instance", type=int, default=78)
-    parser.add_argument("--mode", choices=("all", "precision", "wide", "unsupported"), default="all",
+    parser.add_argument("--mode", choices=("all", "precision", "wide", "unsupported", "unknown"), default="all",
                         help="unsupported expects firmware built without AP_MISSION_EXTENSIONS_ENABLED")
     args = parser.parse_args()
     old, new = args.old.resolve(), args.new.resolve()
@@ -205,5 +257,7 @@ if __name__ == "__main__":
         exercise(old, new, args.storage, args.instance)
     if args.mode in ("all", "wide"):
         wide(old, new, args.storage, args.instance)
+    if args.mode in ("all", "unknown") and args.storage:
+        unknown_version(old, new, args.storage, args.instance)
     if args.mode == "unsupported":
         unsupported(old, new, args.storage, args.instance)

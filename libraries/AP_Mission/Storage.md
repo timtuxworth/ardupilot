@@ -35,6 +35,10 @@ firmware, then booting old firmware and downloading the edited mission.
 Also test an upgrade and downgrade with no edits. Compare non-home records
 and the count, allowing home to be refreshed normally.
 
+A mission area whose version word this firmware does not know is left alone
+at start up, because newer firmware may own it. Pre-arm reports it, and a
+clear or the start of a whole upload replaces it with an empty mission.
+
 Any future compact format or extension requiring different interpretation
 needs a separate compatibility decision. A reader for legacy data only
 solves the upgrade direction. Do not automatically convert a legacy mission
