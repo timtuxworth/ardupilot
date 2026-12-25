@@ -5,6 +5,7 @@
 import argparse
 import functools
 import math
+import struct
 import tempfile
 import time
 
@@ -57,6 +58,12 @@ LEGACY = [
     (223, 1, 0, 12.369999885559082, 0, 0, 0, 0),
     (196, 1, 0, 0, 0, -15, 20, -34.369998931884766),
 ]
+# MAV_CMD_CONDITION_GATE has a 16-bit id and a location. Param 2 selects 3D.
+WIDE = (4501, 0, 0, 0, 0, *LOC)
+WIDE_3D = (4501, 0, 1, 0, 0, *LOC)
+PLAIN = [HOME, (16, 0, 0, 0, 0, *LOC), (22, 12, 0, 0, 0, *LOC)]
+LEGACY_VERSION = 0x65AE
+WIDE_VERSION = 0x010065AE
 
 
 def upload(link, items, expected=M.MAV_MISSION_ACCEPTED):
@@ -68,7 +75,7 @@ def upload(link, items, expected=M.MAV_MISSION_ACCEPTED):
                 raise RuntimeError(msg)
             return
         cmd, *fields = items[msg.seq]
-        has_location = cmd in (16, 17, 21, 22, 31, 36, 94)
+        has_location = cmd in (16, 17, 21, 22, 31, 36, 94, 4501)
         frame = M.MAV_FRAME_GLOBAL_RELATIVE_ALT if has_location else M.MAV_FRAME_MISSION
         link.mav.mission_item_int_send(1, 1, msg.seq, frame, cmd, 0, 1, *fields)
 
@@ -90,6 +97,59 @@ def check(link, items):
             raise RuntimeError("Expected %s, got %s" % (items[seq], m))
     link.mav.mission_ack_send(1, 1, 0)
     print("Verified %u records" % count, flush=True)
+
+
+def version_word(directory):
+    # the SD file is written back some time after the acknowledgement
+    time.sleep(3)
+    return struct.unpack("<I", (Path(directory) / "mission.stg").read_bytes()[:4])[0]
+
+
+def wide(old, new, sd_kb, instance):
+    boot = functools.partial(start_sitl, instance=instance)
+    mission = [HOME, PLAIN[1], WIDE, PLAIN[2], WIDE_3D]
+    with tempfile.TemporaryDirectory() as directory:
+        if sd_kb:
+            with boot(old, directory) as link:
+                link.mav.param_set_send(1, 1, b"BRD_SD_MISSION", sd_kb, M.MAV_PARAM_TYPE_REAL32)
+                receive(link, "PARAM_VALUE")
+        with boot(new, directory) as link:
+            upload(link, mission)
+            check(link, mission)
+            if sd_kb and version_word(directory) != WIDE_VERSION:
+                raise RuntimeError("Version word not marked")
+        with boot(new, directory) as link:
+            check(link, mission)
+        # Legacy firmware must clear the mission, not skip the unknown items.
+        with boot(old, directory) as link:
+            check(link, [HOME])
+        with boot(new, directory) as link:
+            check(link, [HOME])
+        # The marker is dropped once no such command remains.
+        with boot(new, directory) as link:
+            upload(link, mission)
+            upload(link, PLAIN)
+            check(link, PLAIN)
+            if sd_kb and version_word(directory) != LEGACY_VERSION:
+                raise RuntimeError("Version word still marked")
+        with boot(old, directory) as link:
+            check(link, PLAIN)
+    print("Wide location checks passed")
+
+
+def unsupported(old, new, sd_kb, instance):
+    boot = functools.partial(start_sitl, instance=instance)
+    with tempfile.TemporaryDirectory() as directory:
+        if sd_kb:
+            with boot(old, directory) as link:
+                link.mav.param_set_send(1, 1, b"BRD_SD_MISSION", sd_kb, M.MAV_PARAM_TYPE_REAL32)
+                receive(link, "PARAM_VALUE")
+        with boot(new, directory) as link:
+            upload(link, PLAIN)
+            upload(link, [HOME, PLAIN[1], WIDE], expected=M.MAV_MISSION_UNSUPPORTED)
+            if sd_kb and version_word(directory) != LEGACY_VERSION:
+                raise RuntimeError("Version word marked without the command")
+    print("Unsupported command checks passed")
 
 
 def exercise(old, new, sd_kb, instance):
@@ -133,5 +193,13 @@ if __name__ == "__main__":
     parser.add_argument("new", type=Path)
     parser.add_argument("--storage", type=int, choices=(0, 64), default=0)
     parser.add_argument("--instance", type=int, default=78)
+    parser.add_argument("--mode", choices=("all", "precision", "wide", "unsupported"), default="all",
+                        help="unsupported expects firmware built without AP_MISSION_EXTENSIONS_ENABLED")
     args = parser.parse_args()
-    exercise(args.old.resolve(), args.new.resolve(), args.storage, args.instance)
+    old, new = args.old.resolve(), args.new.resolve()
+    if args.mode in ("all", "precision"):
+        exercise(old, new, args.storage, args.instance)
+    if args.mode in ("all", "wide"):
+        wide(old, new, args.storage, args.instance)
+    if args.mode == "unsupported":
+        unsupported(old, new, args.storage, args.instance)
