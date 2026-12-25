@@ -325,13 +325,17 @@ entry causes a read failure. Existing 16-bit non-location records keep
 their original layout.
 
 Plane accepts MAV_CMD_CONDITION_GATE (4501) when `AP_MISSION_EXTENSIONS_ENABLED`
-is set. Geometry 0 tests whether the aircraft has passed a plane through the
+is set, and stores, uploads and downloads it exactly. Other vehicles, and
+Plane without extensions, answer UNSUPPORTED, and direct item writes of such a
+record fail there.
+
+Only Plane SITL executes it, and hardware skips it like any command Plane does
+not know. Geometry 0 tests whether the aircraft has passed a plane through the
 command's location perpendicular to the active leg. Parameter 2 selects
 horizontal (0) or three-dimensional (1) projection and occupies a type-specific
 bit. No extension is needed. As with other conditions, this delays subsequent
 DO commands while navigation continues. A degenerate leg or unavailable
-altitude leaves the condition unsatisfied. Other vehicles, and Plane without
-extensions, answer UNSUPPORTED, and direct item writes of such a record fail.
+altitude leaves the condition unsatisfied.
 
 **Legacy firmware has no substitute for this record.** It would skip the
 item, so the version word of a mission holding one is `0x010065AE` instead of
