@@ -125,13 +125,17 @@ def wide(old, new, sd_kb, instance):
             check(link, [HOME])
         with boot(new, directory) as link:
             check(link, [HOME])
-        # The marker is dropped once no such command remains.
+        # The marker stays until a start up finds no such command left.
         with boot(new, directory) as link:
             upload(link, mission)
             upload(link, PLAIN)
             check(link, PLAIN)
+            if sd_kb and version_word(directory) != WIDE_VERSION:
+                raise RuntimeError("Version word cleared before a restart")
+        with boot(new, directory) as link:
+            check(link, PLAIN)
             if sd_kb and version_word(directory) != LEGACY_VERSION:
-                raise RuntimeError("Version word still marked")
+                raise RuntimeError("Version word still marked after a restart")
         with boot(old, directory) as link:
             check(link, PLAIN)
     print("Wide location checks passed")

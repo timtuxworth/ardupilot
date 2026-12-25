@@ -345,15 +345,14 @@ treats the marked mission as unavailable and leaves it alone.
 
 The marker is written before the first such record, in the same storage
 area, by `AP_Mission_Storage::mark_wide()`. Nothing is written if that
-fails. It is cleared when a clear, a truncate, the end of a MAVLink upload or
-start up finds no such record left. A marker left behind is safe: it only
-loses downgrade compatibility until the next clear or upload.
+fails. The storage area flushes in increasing address order, so the marker
+(in the first block) reaches the medium no later than the record.
 
-Both writes go to the same storage area, which flushes in increasing address
-order, so the marker (in the first block) reaches the medium no later than
-the record. Clearing it can reach the medium before the removal of the last
-record does. A power loss in that window leaves a legacy version word with the
-record, which legacy firmware skips.
+It is cleared only at start up, when no such record is left. Clearing it
+while the mission changes could reach the medium before the removal of the
+last record does, and a power loss between the two would leave a legacy
+version word with the record, which legacy firmware skips. A marker left
+behind is safe: it only loses downgrade compatibility until the next start up.
 
 ### Storage and integrity
 
