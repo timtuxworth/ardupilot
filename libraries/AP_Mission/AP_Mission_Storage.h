@@ -33,7 +33,7 @@ public:
             }
             return blocks(command);
         }
-        bool valid(uint16_t command, uint16_t version) const;
+        bool valid(uint16_t command) const;
     };
 
     struct Record {
@@ -89,8 +89,6 @@ public:
     void truncate(uint16_t count);
 
 private:
-    // Extension codec level: which commands may carry an extension.
-    static constexpr uint16_t EXTENSION_VERSION = 6;
     static_assert(sizeof(Extension) == 2 * AP_Mission_Table::BLOCK_BYTES, "extension must fit two blocks");
     uint32_t size_bytes() const;
     bool tail_write(uint32_t distance, const void *data, uint32_t len);

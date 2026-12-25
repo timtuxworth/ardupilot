@@ -39,7 +39,7 @@ bool AP_Mission_Storage::read_extension(uint16_t index, const Record &record, Ex
     // left alone and ignored.
     extension = {};
     memcpy(&extension, data, sizeof(data));
-    found = blocks == extension.required_blocks(record.id()) && extension.valid(record.id(), EXTENSION_VERSION);
+    found = blocks == extension.required_blocks(record.id()) && extension.valid(record.id());
     return true;
 }
 
@@ -51,7 +51,7 @@ void AP_Mission_Storage::load_extensions(uint16_t count)
 
 bool AP_Mission_Storage::store(uint16_t index, const Record &record, uint16_t count, const Extension *extension, uint32_t altitude_bits, bool wide)
 {
-    if (extension != nullptr && !extension->valid(record.id(), EXTENSION_VERSION)) {
+    if (extension != nullptr && !extension->valid(record.id())) {
         return false;
     }
     if (wide && !mark_wide()) {
