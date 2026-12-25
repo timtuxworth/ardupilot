@@ -195,6 +195,27 @@ TEST(MissionIndex, ListsOverflowIsFlagged)
     }
 }
 
+TEST(MissionIndex, ReplacedMarkerKeepsMissionOrder)
+{
+    Mission m;
+    for (unsigned i = 1; i <= 10; i++) {
+        m.items.push_back(item(MAV_CMD_NAV_WAYPOINT, 10 * i));
+    }
+    m.items[3] = no_location(MAV_CMD_DO_LAND_START);
+    m.items[9] = no_location(MAV_CMD_DO_LAND_START);
+    Index index {};
+    build(index, m);
+    ASSERT_EQ(index.land_starts().count, 2);
+
+    const Item old_item = m.items[6];
+    m.items[6] = no_location(MAV_CMD_DO_LAND_START);
+    index.replace(m, 6, old_item, m.items[6]);
+    ASSERT_EQ(index.land_starts().count, 3);
+    EXPECT_EQ(index.land_starts().item[0], 3);
+    EXPECT_EQ(index.land_starts().item[1], 6);
+    EXPECT_EQ(index.land_starts().item[2], 9);
+}
+
 // a failed read is not a missing command
 TEST(MissionIndex, OneOffReadFailureIsRetried)
 {

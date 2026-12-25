@@ -30,7 +30,14 @@ void AP_Mission_Index::list_add(List &list, uint16_t index)
         list.overflow = true;
         return;
     }
-    list.item[list.count++] = index;
+    // keep mission order, so equally distant markers are chosen in the same way
+    uint8_t pos = list.count;
+    while (pos > 0 && list.item[pos - 1] > index) {
+        list.item[pos] = list.item[pos - 1];
+        pos--;
+    }
+    list.item[pos] = index;
+    list.count++;
 }
 
 // false if the removal cannot be followed and the index must be rebuilt
