@@ -324,8 +324,32 @@ the location flags marks this extension as required. A missing required
 entry causes a read failure. Existing 16-bit non-location records keep
 their original layout.
 
-No command accepted by this change uses a 16-bit ID with a location. The
-record codec is covered by `test_mission_storage`.
+Plane accepts MAV_CMD_CONDITION_GATE (4501) when `AP_MISSION_EXTENSIONS_ENABLED`
+is set. Geometry 0 tests whether the aircraft has passed a plane through the
+command's location perpendicular to the active leg. Parameter 2 selects
+horizontal (0) or three-dimensional (1) projection and occupies a type-specific
+bit. No extension is needed. As with other conditions, this delays subsequent
+DO commands while navigation continues. A degenerate leg or unavailable
+altitude leaves the condition unsatisfied. Other vehicles, and Plane without
+extensions, answer UNSUPPORTED, and direct item writes of such a record fail.
+
+**Legacy firmware has no substitute for this record.** It would skip the
+item, so the version word of a mission holding one is `0x010065AE` instead of
+`0x65AE`. Legacy firmware does not recognise it and clears the mission. This
+firmware accepts either value, and a build that cannot execute the command
+treats the marked mission as unavailable and leaves it alone.
+
+The marker is written before the first such record, in the same storage
+area, by `AP_Mission_Storage::mark_wide()`. Nothing is written if that
+fails. It is cleared when a clear, a truncate, the end of a MAVLink upload or
+start up finds no such record left. A marker left behind is safe: it only
+loses downgrade compatibility until the next clear or upload.
+
+Both writes go to the same storage area, which flushes in increasing address
+order, so the marker (in the first block) reaches the medium no later than
+the record. Clearing it can reach the medium before the removal of the last
+record does. A power loss in that window leaves a legacy version word with the
+record, which legacy firmware skips.
 
 ### Storage and integrity
 
