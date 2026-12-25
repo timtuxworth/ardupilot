@@ -671,9 +671,6 @@ public:
     /// truncate - truncate any mission items beyond given index
     void truncate(uint16_t index);
 
-    /// finish_upload - called when a MAVLink upload is complete
-    void finish_upload();
-
     /// update - ensures the command queues are loaded with the next command and calls main programs command_init and command_verify functions to progress the mission
     ///     should be called at 10hz or higher
     void update();
@@ -1066,7 +1063,8 @@ private:
     /// check_eeprom_version - checks version of missions stored in eeprom matches this library
     bool check_eeprom_version();
 
-    // drop the wide-location marker from the version word when no such command remains
+    // drop the wide-location marker from the version word when no such command remains.
+    // Only at start up, when earlier writes have reached the medium.
     void update_wide_marker();
 
     // check if command is a landing type command.  Asside the obvious, MAV_CMD_DO_PARACHUTE is considered a type of landing

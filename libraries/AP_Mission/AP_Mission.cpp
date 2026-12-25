@@ -418,7 +418,6 @@ bool AP_Mission::clear()
 
     // remove all commands
     truncate(0);
-    update_wide_marker();
 
     // clear index to commands
     _nav_cmd.index = AP_MISSION_CMD_INDEX_NONE;
@@ -446,14 +445,7 @@ void AP_Mission::truncate(uint16_t index)
         }
 #endif // AP_MISSION_INDEX_ENABLED
         _last_change_time_ms = AP_HAL::millis();
-        update_wide_marker();
     }
-}
-
-void AP_Mission::finish_upload()
-{
-    WITH_SEMAPHORE(_rsem);
-    update_wide_marker();
 }
 
 void AP_Mission::update_wide_marker()
