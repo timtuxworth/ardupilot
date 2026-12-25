@@ -890,8 +890,8 @@ public:
     // true while the index is still being built
     bool index_pending() const { return !_index.complete(_cmd_total); }
 
-    // index more commands; called from the vehicle scheduler
-    void index_update();
+    // index more commands for up to limit_us; called from the vehicle scheduler
+    void index_update(uint32_t limit_us);
 
     // true if the mission has a terrain relative mission item, or might
     // have while the index is still being built
