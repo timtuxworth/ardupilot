@@ -1,4 +1,5 @@
 #include <AP_gtest.h>
+#include <AP_AHRS/AP_AHRS.h>
 #include <AP_Mission/AP_Mission.h>
 #include <GCS_MAVLink/GCS_Dummy.h>
 
@@ -6,6 +7,20 @@ const AP_HAL::HAL& hal = AP_HAL::get_HAL();
 GCS_Dummy _gcs;
 
 #if AP_MISSION_ENABLED
+AP_AHRS ahrs{AP_AHRS::FLAG_ALWAYS_USE_EKF};
+
+class DummyMissionHolder {
+public:
+    bool start_command(const AP_Mission::Mission_Command& cmd) { return false; }
+    bool verify_command(const AP_Mission::Mission_Command& cmd) { return false; }
+    void exit_mission() {}
+    AP_Mission mission{
+        FUNCTOR_BIND_MEMBER(&DummyMissionHolder::start_command, bool, const AP_Mission::Mission_Command &),
+        FUNCTOR_BIND_MEMBER(&DummyMissionHolder::verify_command, bool, const AP_Mission::Mission_Command &),
+        FUNCTOR_BIND_MEMBER(&DummyMissionHolder::exit_mission, void)};
+};
+static DummyMissionHolder mission_holder;
+
 using Record = AP_Mission_Storage::Record;
 using Extension = AP_Mission_Storage::Extension;
 
@@ -305,6 +320,60 @@ TEST(MissionStorage, DownloadOnlyOptions)
     ASSERT_TRUE(AP_Mission::mission_cmd_to_mavlink_int(cmd, result));
     EXPECT_FLOAT_EQ(result.param2, 2);
     EXPECT_FLOAT_EQ(result.param4, -111.25f);
+}
+
+TEST(MissionStorage, LoiterUnlimitedYaw)
+{
+    const struct {
+        float radius;
+        float yaw;
+        bool extended;
+    } cases[] {
+        {0, 45, true},
+        {0, 270, true},
+        {0, 135.5f, true},
+        {-50.25f, -90.25f, true},
+        // an explicit zero is stored like a legacy item, which has no yaw
+        {-120, 0, false},
+        // NaN asks for the vehicle's default yaw and fits in the base record
+        {-120, NAN, false},
+    };
+    AP_Mission &mission = mission_holder.mission;
+    mission.init();
+    ASSERT_TRUE(mission.clear());
+    for (const auto &c : cases) {
+        mavlink_mission_item_int_t item {};
+        item.command = MAV_CMD_NAV_LOITER_UNLIM;
+        item.frame = MAV_FRAME_GLOBAL_RELATIVE_ALT;
+        item.param3 = c.radius;
+        item.param4 = c.yaw;
+        item.x = -353632621;
+        item.y = 1491652374;
+        item.z = 100;
+        AP_Mission::Mission_Command cmd {};
+        ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
+        EXPECT_EQ(cmd.has_extension, c.extended);
+        ASSERT_TRUE(mission.add_cmd(cmd));
+    }
+
+    // read the items back from storage, as after a reboot
+    mission.init();
+    ASSERT_EQ(mission.num_commands(), ARRAY_SIZE(cases) + 1);
+    for (uint8_t i = 0; i < ARRAY_SIZE(cases); i++) {
+        SCOPED_TRACE(i);
+        AP_Mission::Mission_Command cmd {};
+        ASSERT_TRUE(mission.read_cmd_from_storage(i + 1, cmd));
+        mavlink_mission_item_int_t result {};
+        ASSERT_TRUE(AP_Mission::mission_cmd_to_mavlink_int(cmd, result));
+        EXPECT_EQ(result.command, MAV_CMD_NAV_LOITER_UNLIM);
+        EXPECT_FLOAT_EQ(result.param3, cases[i].radius);
+        if (isnan(cases[i].yaw)) {
+            EXPECT_TRUE(isnan(result.param4));
+        } else {
+            EXPECT_FLOAT_EQ(result.param4, cases[i].yaw);
+        }
+    }
+    EXPECT_TRUE(mission.clear());
 }
 
 TEST(MissionStorage, PrecisionBlocks)
