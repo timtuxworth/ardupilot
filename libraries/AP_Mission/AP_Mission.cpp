@@ -485,7 +485,7 @@ void AP_Mission::truncate(uint16_t index)
 #endif
         _cmd_total.set_and_save(index);
 #if AP_MISSION_INDEX_ENABLED
-        if (index < _index.next()) {
+        if (index <= _index.next()) {
             _index.reset();
         }
 #endif // AP_MISSION_INDEX_ENABLED
