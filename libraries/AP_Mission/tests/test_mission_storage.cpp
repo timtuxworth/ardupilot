@@ -67,7 +67,7 @@ static bool same_record(AP_Mission_Storage &storage, uint32_t index, const Recor
 
 TEST(MissionStorage, WideMarkerPrecedesRecord)
 {
-    AP_Mission_Storage storage;
+    AP_Mission_Storage storage {};
     ASSERT_TRUE(storage.set_version(AP_MISSION_EEPROM_VERSION));
     const Record wide = wide_record();
     ASSERT_TRUE(storage.store(1, wide, 1, nullptr, 0, true));
@@ -83,7 +83,7 @@ TEST(MissionStorage, WideMarkerPrecedesRecord)
 
 TEST(MissionStorage, NoWideRecordWithoutMarker)
 {
-    AP_Mission_Storage storage;
+    AP_Mission_Storage storage {};
     // a version this firmware does not recognise cannot be marked
     ASSERT_TRUE(storage.set_version(0x1234));
     Record before {};
@@ -99,7 +99,7 @@ TEST(MissionStorage, NoWideRecordWithoutMarker)
 
 TEST(MissionStorage, OrdinaryRecordKeepsLegacyVersion)
 {
-    AP_Mission_Storage storage;
+    AP_Mission_Storage storage {};
     ASSERT_TRUE(storage.set_version(AP_MISSION_EEPROM_VERSION));
     Record record {};
     record.pack(MAV_CMD_NAV_WAYPOINT, 7, location);
@@ -112,7 +112,7 @@ TEST(MissionStorage, OrdinaryRecordKeepsLegacyVersion)
 
 TEST(MissionStorage, WideMarkerCleared)
 {
-    AP_Mission_Storage storage;
+    AP_Mission_Storage storage {};
     ASSERT_TRUE(storage.set_version(AP_MISSION_EEPROM_VERSION));
     EXPECT_TRUE(storage.unmark_wide());
     ASSERT_TRUE(storage.mark_wide());
