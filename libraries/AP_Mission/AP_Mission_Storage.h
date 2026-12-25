@@ -62,15 +62,30 @@ public:
     }
     bool read_version(uint32_t &version) const;
     bool set_version(uint32_t version);
+
+    // A mission holding a record with a 16-bit command id and a location
+    // carries a different version word. A legacy reader which does not
+    // recognise it clears the mission instead of skipping the item.
+    static constexpr uint32_t WIDE_VERSION = AP_MISSION_EEPROM_VERSION | (1U << 24);
+    static bool committed(uint32_t version, bool wide_supported) {
+        return version == AP_MISSION_EEPROM_VERSION || (wide_supported && version == WIDE_VERSION);
+    }
+    // Set before the first such record is written and cleared once none
+    // remain. Both return false if the version word is neither value.
+    bool mark_wide();
+    bool unmark_wide();
+    bool wide_marked() const;
 #if AP_SDCARD_STORAGE_ENABLED
     bool attach_file(const char *path, uint16_t kb);
 #endif
     bool read(uint32_t index, Record &record) const;
-    bool write(uint32_t index, const Record &record);
+    // wide: the record has a 16-bit id and a location, so the version word is
+    // marked before it is written and nothing is written if that fails
+    bool write(uint32_t index, const Record &record, bool wide = false);
 #if AP_MISSION_EXTENSIONS_ENABLED
     void load_extensions(uint16_t count);
     bool read_extension(uint16_t index, const Record &record, Extension &extension, bool &found, uint32_t &altitude_bits) const;
-    bool store(uint16_t index, const Record &record, uint16_t count, const Extension *extension, uint32_t altitude_bits);
+    bool store(uint16_t index, const Record &record, uint16_t count, const Extension *extension, uint32_t altitude_bits, bool wide = false);
     void truncate(uint16_t count);
 
 private:

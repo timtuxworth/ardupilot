@@ -50,6 +50,88 @@ TEST(MissionStorage, LegacyRecords)
 }
 
 #if AP_MISSION_EXTENSIONS_ENABLED
+// A legacy reader clears a mission whose version word it does not know and
+// skips a record it does not know, so the version must change first.
+static Record wide_record()
+{
+    Record record {};
+    record.pack_location16(MAV_CMD_CONDITION_GATE, 0, location);
+    return record;
+}
+
+static bool same_record(AP_Mission_Storage &storage, uint32_t index, const Record &expected)
+{
+    Record actual {};
+    return storage.read(index, actual) && memcmp(actual.bytes, expected.bytes, sizeof(actual.bytes)) == 0;
+}
+
+TEST(MissionStorage, WideMarkerPrecedesRecord)
+{
+    AP_Mission_Storage storage;
+    ASSERT_TRUE(storage.set_version(AP_MISSION_EEPROM_VERSION));
+    const Record wide = wide_record();
+    ASSERT_TRUE(storage.store(1, wide, 1, nullptr, 0, true));
+    EXPECT_TRUE(same_record(storage, 1, wide));
+    uint32_t version = 0;
+    ASSERT_TRUE(storage.read_version(version));
+    EXPECT_EQ(version, uint32_t(AP_Mission_Storage::WIDE_VERSION));
+    // the check made by legacy firmware
+    EXPECT_NE(version, uint32_t(AP_MISSION_EEPROM_VERSION));
+    EXPECT_FALSE(AP_Mission_Storage::committed(version, false));
+    EXPECT_TRUE(AP_Mission_Storage::committed(version, true));
+}
+
+TEST(MissionStorage, NoWideRecordWithoutMarker)
+{
+    AP_Mission_Storage storage;
+    // a version this firmware does not recognise cannot be marked
+    ASSERT_TRUE(storage.set_version(0x1234));
+    Record before {};
+    before.pack(MAV_CMD_NAV_WAYPOINT, 7, location);
+    ASSERT_TRUE(storage.write(1, before));
+    EXPECT_FALSE(storage.store(1, wide_record(), 1, nullptr, 0, true));
+    EXPECT_FALSE(storage.write(1, wide_record(), true));
+    EXPECT_TRUE(same_record(storage, 1, before));
+    uint32_t version = 0;
+    ASSERT_TRUE(storage.read_version(version));
+    EXPECT_EQ(version, 0x1234U);
+}
+
+TEST(MissionStorage, OrdinaryRecordKeepsLegacyVersion)
+{
+    AP_Mission_Storage storage;
+    ASSERT_TRUE(storage.set_version(AP_MISSION_EEPROM_VERSION));
+    Record record {};
+    record.pack(MAV_CMD_NAV_WAYPOINT, 7, location);
+    ASSERT_TRUE(storage.store(1, record, 1, nullptr, 0));
+    EXPECT_FALSE(storage.wide_marked());
+    uint32_t version = 0;
+    ASSERT_TRUE(storage.read_version(version));
+    EXPECT_EQ(version, uint32_t(AP_MISSION_EEPROM_VERSION));
+}
+
+TEST(MissionStorage, WideMarkerCleared)
+{
+    AP_Mission_Storage storage;
+    ASSERT_TRUE(storage.set_version(AP_MISSION_EEPROM_VERSION));
+    EXPECT_TRUE(storage.unmark_wide());
+    ASSERT_TRUE(storage.mark_wide());
+    EXPECT_TRUE(storage.wide_marked());
+    ASSERT_TRUE(storage.unmark_wide());
+    EXPECT_FALSE(storage.wide_marked());
+    uint32_t version = 0;
+    ASSERT_TRUE(storage.read_version(version));
+    EXPECT_EQ(version, uint32_t(AP_MISSION_EEPROM_VERSION));
+    // a version which is neither value is left alone
+    ASSERT_TRUE(storage.set_version(0x1234));
+    EXPECT_FALSE(storage.unmark_wide());
+    EXPECT_FALSE(storage.mark_wide());
+    ASSERT_TRUE(storage.read_version(version));
+    EXPECT_EQ(version, 0x1234U);
+}
+#endif // AP_MISSION_EXTENSIONS_ENABLED
+
+#if AP_MISSION_EXTENSIONS_ENABLED
 TEST(MissionStorage, WaypointParameters)
 {
     mavlink_mission_item_int_t item {};

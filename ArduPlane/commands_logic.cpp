@@ -126,6 +126,12 @@ bool Plane::start_command(const AP_Mission::Mission_Command& cmd)
     // Conditional commands
 
 
+#if AP_MISSION_EXTENSIONS_ENABLED
+    case MAV_CMD_CONDITION_GATE:
+        // The next navigation command may not be loaded until after start.
+        break;
+#endif // AP_MISSION_EXTENSIONS_ENABLED
+
     case MAV_CMD_CONDITION_DELAY:
         do_wait_delay(cmd);
         break;
@@ -303,6 +309,31 @@ bool Plane::verify_command(const AP_Mission::Mission_Command& cmd)        // Ret
 
     // Conditional commands
 
+
+#if AP_MISSION_EXTENSIONS_ENABLED
+    case MAV_CMD_CONDITION_GATE: {
+        // Project the displacement from the command location onto the active leg.
+        // A positive projection means we have passed the plane through it.
+        const Location &crossing = cmd.content.location;
+        const Vector2f leg = prev_WP_loc.get_distance_NE(next_WP_loc);
+        const Vector2f offset = crossing.get_distance_NE(current_loc);
+        float projection = leg * offset;
+        float length_sq = leg.length_squared();
+        if (cmd.type_specific_bits & 1U) {
+            float start_alt, end_alt, crossing_alt, current_alt;
+            if (!prev_WP_loc.get_alt_m(Location::AltFrame::ABSOLUTE, start_alt) ||
+                !next_WP_loc.get_alt_m(Location::AltFrame::ABSOLUTE, end_alt) ||
+                !crossing.get_alt_m(Location::AltFrame::ABSOLUTE, crossing_alt) ||
+                !current_loc.get_alt_m(Location::AltFrame::ABSOLUTE, current_alt)) {
+                return false;
+            }
+            const float dz = end_alt - start_alt;
+            projection += dz * (current_alt - crossing_alt);
+            length_sq += sq(dz);
+        }
+        return is_positive(length_sq) && projection >= 0;
+    }
+#endif // AP_MISSION_EXTENSIONS_ENABLED
 
     case MAV_CMD_CONDITION_DELAY:
         return verify_wait_delay();
