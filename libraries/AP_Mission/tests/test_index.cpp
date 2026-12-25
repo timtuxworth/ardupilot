@@ -9,7 +9,7 @@
 const AP_HAL::HAL& hal = AP_HAL::get_HAL();
 GCS_Dummy _gcs;
 
-#if AP_MISSION_ENABLED
+#if AP_MISSION_ENABLED && AP_MISSION_INDEX_ENABLED
 
 namespace {
 
@@ -385,6 +385,6 @@ TEST(MissionIndex, ResetStartsOver)
     EXPECT_EQ(index.next(), 1);
 }
 
-#endif  // AP_MISSION_ENABLED
+#endif  // AP_MISSION_ENABLED && AP_MISSION_INDEX_ENABLED
 
 AP_GTEST_MAIN()
