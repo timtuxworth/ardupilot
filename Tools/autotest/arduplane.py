@@ -7877,6 +7877,20 @@ return update()
         self.wait_current_waypoint(count + 2)
         self.disarm_vehicle(force=True)
 
+    def MissionSearchWhileIndexing(self):
+        '''a landing sequence search made while a replaced mission is being indexed finds it'''
+        self.install_test_script_context("mission_pending_search.lua")
+        self.context_collect('STATUSTEXT')
+        self.set_parameters({
+            "SCR_ENABLE": 1,
+            "SCR_VM_I_COUNT": 1000000,
+        })
+        self.reboot_sitl()
+        self.wait_ready_to_arm()
+        count = 640
+        self.set_parameter("SCR_USER1", count)
+        self.wait_text("Landing search found=true current=%u" % (count + 2), check_context=True, timeout=30)
+
     def MissionManyLandStarts(self):
         '''more DO_LAND_START items than the index lists still arm and reach the landing sequence'''
         m = mavutil.mavlink
@@ -17141,6 +17155,7 @@ return update, 200
             self.MissionManyLandStarts,
             self.MissionIndexFollowsEdits,
             self.RTLWhileMissionIndexing,
+            self.MissionSearchWhileIndexing,
             self.SDCardWPTest,
             self.SagetechMXS,
             self.MAV_CMD_GUIDED_CHANGE_ALTITUDE,

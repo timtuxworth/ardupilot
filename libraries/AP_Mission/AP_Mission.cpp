@@ -3461,11 +3461,8 @@ uint16_t AP_Mission::get_landing_sequence_start(const Location &current_loc)
     // the indexed positions, unless there are too many to list
     const AP_Mission_Index::List *listed = nullptr;
 #if AP_MISSION_INDEX_ENABLED
-    // The index is still being built for a new mission
-    if (index_pending()) {
-        return 0;
-    }
-    if (!_index.land_starts().overflow) {
+    // scan while the index is still being built for a new mission
+    if (!index_pending() && !_index.land_starts().overflow) {
         listed = &_index.land_starts();
     }
 #endif // AP_MISSION_INDEX_ENABLED
@@ -3551,11 +3548,8 @@ bool AP_Mission::jump_to_closest_mission_leg(const Location &current_loc)
     // the indexed positions, unless there are too many to list
     const AP_Mission_Index::List *listed = nullptr;
 #if AP_MISSION_INDEX_ENABLED
-    // The index is still being built for a new mission
-    if (index_pending()) {
-        return false;
-    }
-    if (!_index.return_paths().overflow) {
+    // scan while the index is still being built for a new mission
+    if (!index_pending() && !_index.return_paths().overflow) {
         listed = &_index.return_paths();
     }
 #endif // AP_MISSION_INDEX_ENABLED
