@@ -58,114 +58,114 @@ extern const AP_HAL::HAL& hal;
 #if AP_MISSION_EXTENSIONS_ENABLED
 bool AP_Mission_Storage::Extension::valid(uint16_t command) const
 {
-    // param1 must be finite and within [lo, hi]. param3 is then checked
-    // as selected below.
+    // The rule that applies to each command. Any other command with a
+    // location takes a whole number of at least one in param1.
+    enum Rule : uint8_t { LAND_TAKEOFF, FINITE3, NAN1, ANY_FINITE3, ANY_NAN3, ANY_ZERO3, U16_ZERO3, U8_ZERO3,
+                          CENTI_ZERO3, OFFSET_ZERO3, SCRIPT_TIME, ATTITUDE_TIME, GIMBAL, WAYPOINT, TURNS, TIME, OTHER };
+    static const uint16_t commands[] {
+        MAV_CMD_NAV_LAND, MAV_CMD_NAV_TAKEOFF, MAV_CMD_NAV_LOITER_UNLIM, MAV_CMD_NAV_LOITER_TO_ALT,
+        MAV_CMD_DO_SET_ROI_LOCATION, MAV_CMD_DO_SET_ROI_NONE, MAV_CMD_SET_CAMERA_ZOOM, MAV_CMD_SET_CAMERA_FOCUS,
+        MAV_CMD_VIDEO_START_CAPTURE, MAV_CMD_VIDEO_STOP_CAPTURE,
+        MAV_CMD_DO_MOUNT_CONTROL, MAV_CMD_NAV_VTOL_TAKEOFF, MAV_CMD_NAV_VTOL_LAND, MAV_CMD_DO_SET_ROI,
+        MAV_CMD_DO_SET_CAM_TRIGG_DIST,
+        MAV_CMD_DO_GO_AROUND, MAV_CMD_DO_DIGICAM_CONTROL, MAV_CMD_DO_FENCE_ENABLE, MAV_CMD_DO_AUTOTUNE_ENABLE,
+        MAV_CMD_DO_VTOL_TRANSITION,
+        MAV_CMD_DO_GUIDED_LIMITS, MAV_CMD_DO_SET_RESUME_REPEAT_DIST, MAV_CMD_NAV_SPLINE_WAYPOINT, MAV_CMD_NAV_ARC_WAYPOINT,
+        MAV_CMD_NAV_ALTITUDE_WAIT, MAV_CMD_DO_ENGINE_CONTROL, MAV_CMD_NAV_PAYLOAD_PLACE, MAV_CMD_DO_SET_ROI_WPNEXT_OFFSET,
+        MAV_CMD_NAV_SCRIPT_TIME, MAV_CMD_NAV_ATTITUDE_TIME, MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW,
+        MAV_CMD_NAV_WAYPOINT, MAV_CMD_NAV_LOITER_TURNS, MAV_CMD_NAV_LOITER_TIME,
+    };
+    static const uint8_t rules[] {
+        LAND_TAKEOFF, LAND_TAKEOFF, FINITE3, FINITE3,
+        NAN1, NAN1, NAN1, NAN1,
+        NAN1, NAN1,
+        ANY_FINITE3, ANY_FINITE3, ANY_FINITE3, ANY_FINITE3,
+        ANY_NAN3,
+        ANY_ZERO3, ANY_ZERO3, ANY_ZERO3, ANY_ZERO3,
+        ANY_ZERO3,
+        U16_ZERO3, U16_ZERO3, U16_ZERO3, U16_ZERO3,
+        U8_ZERO3, CENTI_ZERO3, CENTI_ZERO3, OFFSET_ZERO3,
+        SCRIPT_TIME, ATTITUDE_TIME, GIMBAL,
+        WAYPOINT, TURNS, TIME,
+    };
+    static_assert(ARRAY_SIZE(commands) == ARRAY_SIZE(rules), "one rule per command");
+    uint8_t rule = OTHER;
+    for (uint8_t i = 0; i < ARRAY_SIZE(commands); i++) {
+        if (commands[i] == command) {
+            rule = rules[i];
+            break;
+        }
+    }
+    // param1 must be finite and within [lo, hi], then param3 is checked
     float lo = 0;
     float hi = UINT16_MAX;
-    enum class P3 : uint8_t { ZERO, FINITE, ZERO_OR_NAN, WIDE } p3 = P3::ZERO;
-    bool whole = false;
-    switch (command) {
-    case MAV_CMD_NAV_LAND:
-    case MAV_CMD_NAV_TAKEOFF:
+    switch (rule) {
+    case LAND_TAKEOFF:
         if (!is_zero(param3) && !(is_equal(param3, 1.0f) && isfinite(param2) && isfinite(param4))) {
             return false;
         }
-        p3 = P3::FINITE;
         break;
-    case MAV_CMD_NAV_LOITER_UNLIM:
-    case MAV_CMD_NAV_LOITER_TO_ALT:
-        p3 = P3::FINITE;
-        break;
-    case MAV_CMD_DO_SET_ROI_LOCATION:
-    case MAV_CMD_DO_SET_ROI_NONE:
-    case MAV_CMD_SET_CAMERA_ZOOM:
-    case MAV_CMD_SET_CAMERA_FOCUS:
-    case MAV_CMD_VIDEO_START_CAPTURE:
-    case MAV_CMD_VIDEO_STOP_CAPTURE:
+    case NAN1:
         return isnan(param1) && is_zero(param3);
-    case MAV_CMD_DO_MOUNT_CONTROL:
-    case MAV_CMD_NAV_VTOL_TAKEOFF:
-    case MAV_CMD_NAV_VTOL_LAND:
-    case MAV_CMD_DO_SET_ROI:
-        lo = -FLT_MAX;
-        hi = FLT_MAX;
-        p3 = P3::FINITE;
-        break;
-    case MAV_CMD_DO_SET_CAM_TRIGG_DIST:
-        lo = -FLT_MAX;
-        hi = FLT_MAX;
-        p3 = P3::ZERO_OR_NAN;
-        break;
-    case MAV_CMD_DO_GO_AROUND:
-    case MAV_CMD_DO_DIGICAM_CONTROL:
-    case MAV_CMD_DO_FENCE_ENABLE:
-    case MAV_CMD_DO_AUTOTUNE_ENABLE:
-    case MAV_CMD_DO_VTOL_TRANSITION:
+    case ANY_FINITE3:
+    case ANY_NAN3:
+    case ANY_ZERO3:
         lo = -FLT_MAX;
         hi = FLT_MAX;
         break;
-    case MAV_CMD_DO_GUIDED_LIMITS:
-    case MAV_CMD_DO_SET_RESUME_REPEAT_DIST:
-    case MAV_CMD_NAV_SPLINE_WAYPOINT:
-    case MAV_CMD_NAV_ARC_WAYPOINT:
-        break;
-    case MAV_CMD_NAV_ALTITUDE_WAIT:
+    case U8_ZERO3:
         hi = UINT8_MAX;
         break;
-    case MAV_CMD_DO_ENGINE_CONTROL:
-    case MAV_CMD_NAV_PAYLOAD_PLACE:
+    case CENTI_ZERO3:
         hi = 655.35f;
         break;
-    case MAV_CMD_DO_SET_ROI_WPNEXT_OFFSET:
+    case OFFSET_ZERO3:
         lo = -327.68f;
         hi = 327.67f;
         break;
-    case MAV_CMD_NAV_SCRIPT_TIME:
+    case SCRIPT_TIME:
         return isfinite(param1) && param1 >= 0 && param1 <= 255 && param1 <= floorf(param1) &&
                isfinite(param2) && param2 >= 0 && param2 <= 255 && isfinite(param3) && isfinite(param4);
-    case MAV_CMD_NAV_ATTITUDE_TIME:
+    case ATTITUDE_TIME:
         return isfinite(param1) && param1 >= 0 && param1 <= UINT16_MAX &&
                isfinite(param2) && fabsf(param2) <= 180 && isfinite(param3) && fabsf(param3) <= 90 &&
                isfinite(param4) && param4 >= -180 && param4 <= 360;
-    case MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW:
+    case GIMBAL:
         // Mode-only requests can omit both pairs. The mode flags
         // live in the base record and are checked at upload.
         return !isinf(param1) && !isinf(param2) && !isinf(param3) && !isinf(param4);
-    case MAV_CMD_NAV_WAYPOINT:
+    case WAYPOINT:
         if (!isfinite(param2) || param2 < 0 || param2 > UINT16_MAX || isinf(param4)) {
             return false;
         }
-        p3 = P3::WIDE;
         break;
-    case MAV_CMD_NAV_LOITER_TURNS:
+    case TURNS:
         hi = 255;
-        p3 = P3::WIDE;
         break;
-    case MAV_CMD_NAV_LOITER_TIME:
-        p3 = P3::WIDE;
-        break;
-    default:
+    case OTHER:
         if (command < 256 || !AP_Mission::cmd_has_location(command)) {
             return false;
         }
         lo = 1;
-        whole = true;
         break;
     }
-    if (!isfinite(param1) || param1 < lo || param1 > hi || (whole && param1 > floorf(param1))) {
+    if (!isfinite(param1) || param1 < lo || param1 > hi || (rule == OTHER && param1 > floorf(param1))) {
         return false;
     }
-    switch (p3) {
-    case P3::ZERO:
-        return is_zero(param3);
-    case P3::FINITE:
+    switch (rule) {
+    case LAND_TAKEOFF:
+    case FINITE3:
+    case ANY_FINITE3:
         return isfinite(param3);
-    case P3::ZERO_OR_NAN:
+    case ANY_NAN3:
         return isnan(param3) || is_zero(param3);
-    case P3::WIDE:
-        break;
+    case WAYPOINT:
+    case TURNS:
+    case TIME:
+        return isfinite(param3) && fabsf(param3) <= UINT16_MAX;
+    default:
+        return is_zero(param3);
     }
-    return isfinite(param3) && fabsf(param3) <= UINT16_MAX;
 }
 #endif
 
