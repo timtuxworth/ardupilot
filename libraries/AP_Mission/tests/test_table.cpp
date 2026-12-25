@@ -508,6 +508,28 @@ TEST(MissionTable, SecondBlockFailureIsNotAMixture)
     EXPECT_LT(blocks, 2);
 }
 
+TEST(MissionTable, EraseDropsEntriesThatWereNeverLoaded)
+{
+    MemBackend backend(SIZE);
+    AP_Mission_Table t(backend);
+    t.load(RECORDS_END);
+    const Value one = make_value(1, 2);
+    ASSERT_TRUE(t.set(1, one.record, one.data, 2, RECORDS_END));
+
+    // a table that was not loaded does not know the entries are there
+    AP_Mission_Table fresh(backend);
+    ASSERT_TRUE(fresh.truncate(0));
+    AP_Mission_Table kept(backend);
+    kept.load(RECORDS_END);
+    EXPECT_TRUE(matches(kept, 1, one));
+
+    ASSERT_TRUE(fresh.erase());
+    AP_Mission_Table after(backend);
+    after.load(RECORDS_END);
+    EXPECT_EQ(after.entries(), 0U);
+    EXPECT_TRUE(absent(after, 1, one));
+}
+
 TEST(MissionTable, UnreadableTrailerIsNotEmpty)
 {
     MemBackend backend(SIZE);

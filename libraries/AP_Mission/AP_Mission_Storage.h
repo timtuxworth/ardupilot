@@ -89,6 +89,7 @@ public:
     bool read_extension(uint16_t index, const Record &record, Extension &extension, bool &found, uint32_t &altitude_bits) const;
     bool store(uint16_t index, const Record &record, uint16_t count, const Extension *extension, uint32_t altitude_bits, bool wide = false);
     void truncate(uint16_t count);
+    bool erase_extensions() { return table.erase(); }
 
 private:
     static_assert(sizeof(Extension) == 2 * AP_Mission_Table::BLOCK_BYTES, "extension must fit two blocks");

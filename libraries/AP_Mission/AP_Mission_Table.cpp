@@ -329,6 +329,15 @@ bool AP_Mission_Table::remove(uint16_t item)
     return true;
 }
 
+bool AP_Mission_Table::erase()
+{
+    if (!write_count(0)) {
+        return false;
+    }
+    _unreadable = false;
+    return true;
+}
+
 bool AP_Mission_Table::truncate(uint16_t count)
 {
     if (!ready()) {

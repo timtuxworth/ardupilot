@@ -3421,11 +3421,17 @@ bool AP_Mission::reinitialise_storage()
         return false;
     }
     _unknown_format = false;
+#if AP_SDCARD_STORAGE_ENABLED
+    _failed_sdcard_storage = false;
+#endif
     _commands_max = _storage.capacity();
     _cmd_total.set_and_save(0);
 #if AP_MISSION_EXTENSIONS_ENABLED
-    _storage.truncate(0);
-#endif
+    // the entries belong to records of the old format
+    if (!_storage.erase_extensions()) {
+        return false;
+    }
+#endif  // AP_MISSION_EXTENSIONS_ENABLED
 #if AP_MISSION_INDEX_ENABLED
     _index.reset();
 #endif // AP_MISSION_INDEX_ENABLED
