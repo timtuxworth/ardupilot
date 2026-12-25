@@ -46,9 +46,12 @@ void AP_Mission_Storage::load_extensions(uint16_t count)
     table.load(4U + count * sizeof(Record));
 }
 
-bool AP_Mission_Storage::store(uint16_t index, const Record &record, uint16_t count, const Extension *extension, uint32_t altitude_bits)
+bool AP_Mission_Storage::store(uint16_t index, const Record &record, uint16_t count, const Extension *extension, uint32_t altitude_bits, bool wide)
 {
     if (extension != nullptr && !extension->valid(record.id(), EXTENSION_VERSION)) {
+        return false;
+    }
+    if (wide && !mark_wide()) {
         return false;
     }
     if (index == 0) {

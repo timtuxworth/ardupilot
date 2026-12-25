@@ -57,8 +57,11 @@ bool AP_Mission_Storage::read(uint32_t index, Record &record) const
     return index < capacity() && be->read(4U + index * sizeof(record), &record, sizeof(record));
 }
 
-bool AP_Mission_Storage::write(uint32_t index, const Record &record)
+bool AP_Mission_Storage::write(uint32_t index, const Record &record, bool wide)
 {
+    if (wide && !mark_wide()) {
+        return false;
+    }
     return index < capacity() && be->write(4U + index * sizeof(record), &record, sizeof(record));
 }
 
@@ -70,6 +73,36 @@ bool AP_Mission_Storage::read_version(uint32_t &version) const
 bool AP_Mission_Storage::set_version(uint32_t version)
 {
     return be->write(0, &version, sizeof(version));
+}
+
+bool AP_Mission_Storage::wide_marked() const
+{
+    uint32_t version;
+    return read_version(version) && version == WIDE_VERSION;
+}
+
+bool AP_Mission_Storage::mark_wide()
+{
+    uint32_t version;
+    if (!read_version(version)) {
+        return false;
+    }
+    if (version == WIDE_VERSION) {
+        return true;
+    }
+    return version == AP_MISSION_EEPROM_VERSION && set_version(WIDE_VERSION);
+}
+
+bool AP_Mission_Storage::unmark_wide()
+{
+    uint32_t version;
+    if (!read_version(version)) {
+        return false;
+    }
+    if (version == AP_MISSION_EEPROM_VERSION) {
+        return true;
+    }
+    return version == WIDE_VERSION && set_version(AP_MISSION_EEPROM_VERSION);
 }
 
 #if AP_SDCARD_STORAGE_ENABLED
