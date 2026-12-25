@@ -141,7 +141,8 @@ ID in the record selects the layout of the entry and the values it may
 hold. An entry that does not match its command is ignored, and is left in
 place. Firmware that does not read the table falls back to the legacy values
 of every item. Extensions are compiled in with `AP_MISSION_EXTENSIONS_ENABLED`,
-which is on for boards with more than 1 MB of flash.
+which is on in SITL and off on hardware unless a board or the custom build
+server enables it.
 
 ### Optional location parameters
 
