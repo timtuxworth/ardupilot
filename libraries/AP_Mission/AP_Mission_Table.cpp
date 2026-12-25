@@ -19,7 +19,9 @@ uint16_t AP_Mission_Table::entry_check(const uint8_t *record, uint16_t item_bloc
     memcpy(buf, record, RECORD_BYTES);
     memcpy(buf + RECORD_BYTES, &item_block, 2);
     memcpy(buf + RECORD_BYTES + 2, payload, BLOCK_BYTES);
-    memcpy(buf + RECORD_BYTES + 2 + BLOCK_BYTES, prior, prior_len);
+    if (prior_len != 0) {
+        memcpy(buf + RECORD_BYTES + 2 + BLOCK_BYTES, prior, prior_len);
+    }
     return crc16_ccitt(buf, RECORD_BYTES + 2 + BLOCK_BYTES + prior_len, 0xFFFF);
 }
 
