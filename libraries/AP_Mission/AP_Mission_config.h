@@ -29,7 +29,7 @@
 // location, exact parameters). Boards with 1MB of flash or less keep
 // the legacy records only.
 #ifndef AP_MISSION_EXTENSIONS_ENABLED
-#define AP_MISSION_EXTENSIONS_ENABLED (HAL_PROGRAM_SIZE_LIMIT_KB > 1024)
+#define AP_MISSION_EXTENSIONS_ENABLED (AP_MISSION_ENABLED && HAL_PROGRAM_SIZE_LIMIT_KB > 1024)
 #endif
 
 // answer questions about the mission contents from an index built in the

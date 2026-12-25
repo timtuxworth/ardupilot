@@ -867,6 +867,7 @@ public:
         return _rsem;
     }
 
+#if AP_MISSION_ENABLED
     // what the mission contains. PENDING means the answer is not known yet
     // and FAILED that it cannot be given, see index_failure()
     using ScanResult = AP_Mission_Index::Result;
@@ -880,6 +881,7 @@ public:
     // length of the shortest waypoint to land leg (NAV_LAND, NAV_VTOL_LAND
     // and NAV_PAYLOAD_PLACE preceded by a NAV_WAYPOINT). NOT_FOUND if none
     ScanResult shortest_land_leg_m(float &leg_m) const;
+#endif // AP_MISSION_ENABLED
 
 #if AP_MISSION_INDEX_ENABLED
     // why the index cannot answer, if it cannot. item is the unreadable command
