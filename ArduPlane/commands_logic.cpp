@@ -430,7 +430,8 @@ void Plane::do_takeoff(const AP_Mission::Mission_Command& cmd)
     prev_WP_loc = current_loc;
     set_next_WP(cmd.content.location);
     // pitch in deg, airspeed  m/s, throttle %, track WP 1 or 0
-    auto_state.takeoff_pitch_cd        = int16_t(MIN(roundf(cmd.precise_p1() * 100), INT16_MAX));
+    // a legacy value of 32768 or more read back as negative
+    auto_state.takeoff_pitch_cd        = cmd.precise_p1() >= 32768 ? 0 : int16_t(MIN(roundf(cmd.precise_p1() * 100), INT16_MAX));
     if (auto_state.takeoff_pitch_cd <= 0) {
         // if the mission doesn't specify a pitch use 4 degrees
         auto_state.takeoff_pitch_cd = 400;
@@ -460,8 +461,9 @@ void Plane::do_land(const AP_Mission::Mission_Command& cmd)
 
     // configure abort altitude and pitch
     // if NAV_LAND has an abort altitude then use it, else use last takeoff, else use 30m
-    if (cmd.precise_p1() > 0) {
-        auto_state.takeoff_altitude_rel_cm = int32_t(roundf(cmd.precise_p1() * 100));
+    const int32_t abort_alt_cm = cmd.precise_p1() >= 32768 ? 0 : int32_t(roundf(cmd.precise_p1() * 100));
+    if (abort_alt_cm > 0) {
+        auto_state.takeoff_altitude_rel_cm = abort_alt_cm;
     } else if (auto_state.takeoff_altitude_rel_cm <= 0) {
         auto_state.takeoff_altitude_rel_cm = 3000;
     }
