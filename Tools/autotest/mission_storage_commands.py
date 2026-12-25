@@ -208,6 +208,46 @@ def unknown_version(old, new, sd_kb, instance):
     print("Unknown version checks passed")
 
 
+def fetch(link):
+    """Download the mission as (command, params, x, y, z) tuples, index 0 included."""
+    link.mav.mission_request_list_send(1, 1)
+    count = receive(link, "MISSION_COUNT").count
+    items = []
+    for seq in range(1, count):
+        link.mav.mission_request_int_send(1, 1, seq)
+        m = receive(link, "MISSION_ITEM_INT")
+        items.append((m.command, m.param1, m.param2, m.param3, m.param4, m.x, m.y, m.z))
+    link.mav.mission_ack_send(1, 1, 0)
+    return [HOME, *items]
+
+
+def altitudes(old, new, instance):
+    """Altitudes a centimetre value represents take no extension space."""
+    boot = functools.partial(start_sitl, instance=instance)
+
+    def waypoints(z, count):
+        return [HOME] + [(16, 0, 0, 0, 0, LOC[0] + i, LOC[1], z) for i in range(count)]
+
+    with tempfile.TemporaryDirectory() as directory:
+        # 400 waypoints at 35.1 m go in, come out and go in again
+        with boot(new, directory) as link:
+            upload(link, waypoints(35.1, 400))
+            first = fetch(link)
+            upload(link, first)
+            if fetch(link) != first:
+                raise RuntimeError("Altitudes changed on the second upload")
+    with tempfile.TemporaryDirectory() as directory:
+        # a full mission written by unmodified firmware at 1002 cm can be written again
+        with boot(old, directory) as link:
+            upload(link, waypoints(10.02, 654))
+            legacy = fetch(link)
+        with boot(new, directory) as link:
+            upload(link, legacy)
+            if fetch(link) != legacy:
+                raise RuntimeError("Legacy mission changed")
+    print("Altitude checks passed")
+
+
 def exercise(old, new, sd_kb, instance):
     boot = functools.partial(start_sitl, instance=instance)
     with tempfile.TemporaryDirectory() as directory:
@@ -249,12 +289,14 @@ if __name__ == "__main__":
     parser.add_argument("new", type=Path)
     parser.add_argument("--storage", type=int, choices=(0, 64), default=0)
     parser.add_argument("--instance", type=int, default=78)
-    parser.add_argument("--mode", choices=("all", "precision", "wide", "unsupported", "unknown"), default="all",
+    parser.add_argument("--mode", choices=("all", "precision", "wide", "unsupported", "unknown", "altitude"), default="all",
                         help="unsupported expects firmware built without AP_MISSION_EXTENSIONS_ENABLED")
     args = parser.parse_args()
     old, new = args.old.resolve(), args.new.resolve()
     if args.mode in ("all", "precision"):
         exercise(old, new, args.storage, args.instance)
+    if args.mode in ("all", "altitude") and not args.storage:
+        altitudes(old, new, args.instance)
     if args.mode in ("all", "wide"):
         wide(old, new, args.storage, args.instance)
     if args.mode in ("all", "unknown") and args.storage:

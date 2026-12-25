@@ -2360,7 +2360,16 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
 #if AP_MISSION_EXTENSIONS_ENABLED
         const float legacy_m = cmd.content.location.alt * 0.01f;
         if (memcmp(&packet.z, &legacy_m, sizeof(legacy_m)) != 0) {
-            memcpy(&cmd.altitude_bits, &packet.z, sizeof(packet.z));
+            // set_alt_m() truncates, so a whole number of centimetres can
+            // arrive one short. Only a value between centimetres needs
+            // its own bits.
+            const int32_t cm = isfinite(packet.z) ? lroundf(packet.z * 100.0f) : 0;
+            const float cm_m = cm * 0.01f;
+            if (isfinite(packet.z) && (is_equal(cm_m, packet.z) || is_equal(nextafterf(cm_m, packet.z), packet.z))) {
+                cmd.content.location.set_alt_cm(cm, frame);
+            } else {
+                memcpy(&cmd.altitude_bits, &packet.z, sizeof(packet.z));
+            }
         }
 #endif
     }
