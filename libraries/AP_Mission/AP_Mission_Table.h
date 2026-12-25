@@ -112,6 +112,10 @@ public:
     // remove the entries of every item from count upwards
     bool truncate(uint16_t count);
 
+    // empty the table whatever the area held before, for a format this
+    // firmware did not write
+    bool erase();
+
     // the bytes of an entry and a trailer, for building a whole table
     static void pack_entry(uint8_t *out, uint16_t item, uint8_t block, const uint8_t *record, const uint8_t *data);
     static void pack_altitude(uint8_t *out, uint16_t item, const uint8_t *record, const uint8_t *data, uint8_t blocks, uint32_t altitude_bits);

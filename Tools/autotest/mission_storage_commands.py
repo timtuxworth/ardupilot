@@ -201,10 +201,28 @@ def unknown_version(old, new, sd_kb, instance):
                         raise RuntimeError(ack)
                 upload(link, PLAIN)
                 check(link, PLAIN)
+                if prearm_text(link, "Failed to open"):
+                    raise RuntimeError("Arming still reports the failed open after the mission was replaced")
             with boot(new, directory) as link:
                 check(link, PLAIN)
             with boot(old, directory) as link:
                 check(link, PLAIN)
+        print("Unknown version, then clear, with extensions", flush=True)
+        with boot(new, directory) as link:
+            upload(link, PRECISE)
+            check(link, PRECISE)
+        time.sleep(1)
+        corrupt_version(directory)
+        with boot(new, directory) as link:
+            link.mav.mission_clear_all_send(1, 1)
+            ack = receive(link, "MISSION_ACK")
+            if ack.type != M.MAV_MISSION_ACCEPTED:
+                raise RuntimeError(ack)
+            # the records are the ones the extensions were written for
+            upload(link, LEGACY)
+            check(link, LEGACY)
+        with boot(new, directory) as link:
+            check(link, LEGACY)
     print("Unknown version checks passed")
 
 
