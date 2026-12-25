@@ -1308,6 +1308,12 @@ bool AP_Mission::write_cmd_to_storage(uint16_t index, const Mission_Command& cmd
     const bool stored = !wide_location && _storage.write(index, record);
 #endif
     if (!stored) {
+#if AP_MISSION_INDEX_ENABLED
+        // the record may have changed before its extension failed
+        if (indexed) {
+            _index.reset();
+        }
+#endif // AP_MISSION_INDEX_ENABLED
         return false;
     }
 
