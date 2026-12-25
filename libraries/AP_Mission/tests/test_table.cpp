@@ -519,6 +519,7 @@ TEST(MissionTable, EraseDropsEntriesThatWereNeverLoaded)
 
     // a table that was not loaded does not know the entries are there
     AP_Mission_Table fresh(backend);
+    fresh.use(backend);
     ASSERT_TRUE(fresh.truncate(0));
     AP_Mission_Table kept(backend);
     kept.load(RECORDS_END);
