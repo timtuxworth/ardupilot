@@ -169,6 +169,36 @@ TEST(MissionStorage, WaypointParameters)
     EXPECT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_INVALID_PARAM3);
 }
 
+TEST(MissionStorage, CentimetreAltitudeNeedsNoBits)
+{
+    mavlink_mission_item_int_t item {};
+    item.command = MAV_CMD_NAV_WAYPOINT;
+    item.frame = MAV_FRAME_GLOBAL_RELATIVE_ALT;
+    item.x = -353629381;
+    item.y = 1491650857;
+    AP_Mission::Mission_Command cmd {};
+    // whole numbers of centimetres which truncation or one rounding step
+    // would move, such as the 1002 cm a legacy mission downloads
+    const struct { float z; int32_t cm; } whole[] = {
+        {35.1f, 3510}, {10.02f, 1002}, {100.25f, 10025}, {0.0f, 0},
+    };
+    for (const auto &w : whole) {
+        item.z = w.z;
+        ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
+        EXPECT_EQ(cmd.content.location.alt, w.cm);
+        EXPECT_EQ(cmd.wire_altitude_bits(), 0U) << w.z;
+        mavlink_mission_item_int_t result {};
+        ASSERT_TRUE(AP_Mission::mission_cmd_to_mavlink_int(cmd, result));
+        EXPECT_FLOAT_EQ(result.z, w.z);
+    }
+    // between centimetres, and a negative zero, keep their bits
+    for (float z : {-1.125f, 36.576f, -0.0f}) {
+        item.z = z;
+        ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
+        EXPECT_NE(cmd.wire_altitude_bits(), 0U) << z;
+    }
+}
+
 TEST(MissionStorage, WireAltitude)
 {
     mavlink_mission_item_int_t item {};
