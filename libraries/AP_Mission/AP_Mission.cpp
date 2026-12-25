@@ -2375,7 +2375,8 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
             // its own bits.
             const int32_t cm = isfinite(packet.z) ? lroundf(packet.z * 100.0f) : 0;
             const float cm_m = cm * 0.01f;
-            if (isfinite(packet.z) && (is_equal(cm_m, packet.z) || is_equal(nextafterf(cm_m, packet.z), packet.z))) {
+            if (isfinite(packet.z) && signbit(cm_m) == signbit(packet.z) &&
+                (is_equal(cm_m, packet.z) || is_equal(nextafterf(cm_m, packet.z), packet.z))) {
                 cmd.content.location.set_alt_cm(cm, frame);
             } else {
                 memcpy(&cmd.altitude_bits, &packet.z, sizeof(packet.z));
