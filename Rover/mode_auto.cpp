@@ -842,7 +842,7 @@ bool ModeAuto::verify_nav_wp(const AP_Mission::Mission_Command& cmd)
             // send message including loiter time
             GCS_SEND_TEXT(MAV_SEVERITY_INFO, "Reached waypoint #%u. Loiter for %u seconds",
                             (unsigned int)cmd.index,
-                            (unsigned int)(loiter_duration_ms / 1000U));
+                            (unsigned int)MAX(loiter_duration_ms / 1000U, 1U));
             // record the current time i.e. start timer
             loiter_start_time = millis();
         } else {
