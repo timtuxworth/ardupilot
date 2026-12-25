@@ -24,6 +24,9 @@ bool AP_Mission_Storage::read_extension(uint16_t index, const Record &record, Ex
     found = false;
     uint8_t data[sizeof(Extension)] {};
     uint8_t blocks;
+    if (!table.ready()) {
+        return false;
+    }
     switch (table.find(index, record.bytes, data, blocks, &altitude_bits)) {
     case AP_Mission_Table::Result::IO_ERROR:
         return false;

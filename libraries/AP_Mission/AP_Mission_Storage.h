@@ -102,6 +102,7 @@ private:
     // where records and extensions live
     AP_Mission_Backend *be = &internal;
 #if AP_MISSION_EXTENSIONS_ENABLED
-    AP_Mission_Table table{internal};
+    // a read retries a trailer which could not be loaded
+    mutable AP_Mission_Table table{internal};
 #endif // AP_MISSION_EXTENSIONS_ENABLED
 };

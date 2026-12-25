@@ -83,6 +83,9 @@ public:
     // true if the last load could not read the trailer
     bool unreadable() const { return _unreadable; }
 
+    // retry the load if the last one failed. False if the table is still unknown
+    bool ready();
+
     uint16_t entries() const { return _entries; }
 
     // bytes at the end of the area which mission records may not use
@@ -148,7 +151,6 @@ private:
     static Entry make_entry(uint16_t item, uint8_t block, const uint8_t *record, const uint8_t *data);
     static Entry make_altitude(uint16_t item, const uint8_t *record, const uint8_t *data, uint8_t blocks, uint32_t altitude_bits);
 
-    bool ready();
 
     // first slot whose key is not below key
     bool lower_bound(uint16_t key, uint16_t &slot) const;
