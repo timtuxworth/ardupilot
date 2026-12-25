@@ -49,7 +49,8 @@
 #endif // AP_MISSION_INDEX_STEP_ITEMS
 
 #ifndef AP_MISSION_INDEX_DISARMED_US
-// time one index_update() call may spend building the index when disarmed
+// most time one index_update() call may spend building the index when
+// disarmed, if the scheduler allows that long
 #define AP_MISSION_INDEX_DISARMED_US 4000
 #endif // AP_MISSION_INDEX_DISARMED_US
 
