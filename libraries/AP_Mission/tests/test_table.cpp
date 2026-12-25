@@ -8,6 +8,8 @@
 #include <string.h>
 #include <vector>
 
+#if AP_MISSION_ENABLED && AP_MISSION_EXTENSIONS_ENABLED
+
 namespace {
 
 class MemBackend : public AP_Mission_Backend {
@@ -417,7 +419,6 @@ TEST(MissionTable, RandomOperationsMatchModel)
     }
 }
 
-AP_GTEST_MAIN()
 
 // Replace an item's entries with a same-base value while a write fails or
 // tears at every position. What a reader then gets is the old value, the
@@ -572,3 +573,7 @@ TEST(MissionTable, UnreadableTrailerIsNotEmpty)
     EXPECT_EQ(alt, 0x40400000U);
     EXPECT_TRUE(matches(reboot, 2, two));
 }
+
+#endif  // AP_MISSION_ENABLED && AP_MISSION_EXTENSIONS_ENABLED
+
+AP_GTEST_MAIN()
