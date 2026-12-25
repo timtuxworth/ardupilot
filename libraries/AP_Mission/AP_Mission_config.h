@@ -27,15 +27,16 @@
 
 // store commands that do not fit a legacy record (16-bit ids with a
 // location, exact parameters). Off by default on hardware: it costs
-// about 11KB of flash. Enabled in SITL.
+// about 8KB of flash. Enabled in SITL.
 #ifndef AP_MISSION_EXTENSIONS_ENABLED
 #define AP_MISSION_EXTENSIONS_ENABLED (AP_MISSION_ENABLED && CONFIG_HAL_BOARD == HAL_BOARD_SITL)
 #endif
 
 // answer questions about the mission contents from an index built in the
-// background, instead of reading every command each time
+// background, instead of reading every command each time. On by default
+// for boards with more than 1MB of flash, and in SITL.
 #ifndef AP_MISSION_INDEX_ENABLED
-#define AP_MISSION_INDEX_ENABLED (AP_MISSION_ENABLED && CONFIG_HAL_BOARD == HAL_BOARD_SITL)
+#define AP_MISSION_INDEX_ENABLED (AP_MISSION_ENABLED && (CONFIG_HAL_BOARD == HAL_BOARD_SITL || HAL_PROGRAM_SIZE_LIMIT_KB > 1024))
 #endif
 
 #ifndef AP_MISSION_INDEX_LIST_MAX

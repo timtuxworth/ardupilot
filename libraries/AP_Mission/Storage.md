@@ -142,7 +142,8 @@ hold. An entry that does not match its command is ignored, and is left in
 place. Firmware that does not read the table falls back to the legacy values
 of every item. Extensions are compiled in with `AP_MISSION_EXTENSIONS_ENABLED`,
 which is on in SITL and off on hardware unless a board or the custom build
-server enables it.
+server enables it. The mission index (`AP_MISSION_INDEX_ENABLED`) is on in SITL
+and for boards with more than 1 MB of flash.
 
 ### Optional location parameters
 
