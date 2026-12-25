@@ -111,15 +111,14 @@ While the build is incomplete, pre-arm reports "Mission is being
 indexed". The shortest landing leg is only reported once every item has
 been seen, because a partial minimum is not an answer.
 
-Two conditions are failures, not waiting:
+An item that cannot be read is a failure, not waiting. It is retried (once a
+second, three times), reported as "Mission item N unreadable" at arming, and
+retried every five seconds, so the index recovers when the card does.
 
-- An item that cannot be read is retried (once a second, three times),
-  reported as "Mission item N unreadable" at arming, and retried every
-  five seconds, so the index recovers when the card does.
-- More than `AP_MISSION_INDEX_LIST_MAX` DO_LAND_START or
-  DO_RETURN_PATH_START commands cannot be listed. Pre-arm names the
-  command ("Over 16 DO_LAND_START items") and a search warns and finds
-  nothing, rather than choosing among a partial list.
+More than `AP_MISSION_INDEX_LIST_MAX` DO_LAND_START or DO_RETURN_PATH_START
+commands cannot be listed. That is not a failure: the search for a landing
+sequence or return path scans the mission instead, as it does without the
+index.
 
 The build runs from a 20 Hz scheduler task in `AP_Vehicle`. It uses a few
 hundred bytes of RAM and nothing in storage.

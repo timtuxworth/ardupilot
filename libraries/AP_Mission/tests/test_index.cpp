@@ -162,7 +162,7 @@ TEST(MissionIndex, NoLegWithoutWaypointBefore)
     EXPECT_EQ(index.find(MAV_CMD_NAV_LAND, m.total()), Result::FOUND);
 }
 
-TEST(MissionIndex, ListsOverflowIsReported)
+TEST(MissionIndex, ListsOverflowIsFlagged)
 {
     for (auto kind : {MAV_CMD_DO_LAND_START, MAV_CMD_DO_RETURN_PATH_START}) {
         const bool land_start = kind == MAV_CMD_DO_LAND_START;
@@ -179,7 +179,9 @@ TEST(MissionIndex, ListsOverflowIsReported)
         // one more than fits
         m.items.push_back(no_location(kind));
         build(index, m);
-        EXPECT_EQ(index.failure(bad), land_start ? Failure::TOO_MANY_LAND_STARTS : Failure::TOO_MANY_RETURN_PATHS);
+        // callers scan the mission instead, so this is not a failure
+        EXPECT_EQ(index.failure(bad), Failure::NONE);
+        EXPECT_TRUE((land_start ? index.land_starts() : index.return_paths()).overflow);
         EXPECT_EQ(index.find(kind, m.total()), Result::FOUND);
 
         // removing one while the list is incomplete cannot be followed, so it is rebuilt

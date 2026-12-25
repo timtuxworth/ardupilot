@@ -209,12 +209,6 @@ AP_Mission_Index::Failure AP_Mission_Index::failure(uint16_t &item) const
         item = next();
         return Failure::UNREADABLE_ITEM;
     }
-    if (_land_starts.overflow) {
-        return Failure::TOO_MANY_LAND_STARTS;
-    }
-    if (_return_paths.overflow) {
-        return Failure::TOO_MANY_RETURN_PATHS;
-    }
     return Failure::NONE;
 }
 
