@@ -81,6 +81,16 @@ TEST(MissionStorage, WideMarkerPrecedesRecord)
     EXPECT_TRUE(AP_Mission_Storage::committed(version, true));
 }
 
+TEST(MissionStorage, NoMarkerWhenTheExtensionDoesNotFit)
+{
+    AP_Mission_Storage storage {};
+    ASSERT_TRUE(storage.set_version(AP_MISSION_EEPROM_VERSION));
+    const Extension extension {1, 0, 0, 0};
+    const uint16_t full = storage.capacity();
+    EXPECT_FALSE(storage.store(full, wide_record(), full, &extension, 0, true));
+    EXPECT_FALSE(storage.wide_marked());
+}
+
 TEST(MissionStorage, NoWideRecordWithoutMarker)
 {
     AP_Mission_Storage storage {};

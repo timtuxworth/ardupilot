@@ -54,11 +54,10 @@ bool AP_Mission_Storage::store(uint16_t index, const Record &record, uint16_t co
     if (extension != nullptr && !extension->valid(record.id())) {
         return false;
     }
-    if (wide && !mark_wide()) {
-        return false;
-    }
+    // the marker is written once the record is certain to fit
+    const auto write_record = [&]() { return (!wide || mark_wide()) && write(index, record); };
     if (index == 0) {
-        return write(index, record);
+        return write_record();
     }
     const uint16_t new_count = count + unsigned(index == count);
     const uint32_t end = 4U + new_count * sizeof(Record);
@@ -67,7 +66,7 @@ bool AP_Mission_Storage::store(uint16_t index, const Record &record, uint16_t co
         return false;
     }
     if (table.entries() == 0 && extension == nullptr && !altitude_bits) {
-        return write(index, record);
+        return write_record();
     }
     const uint8_t blocks = extension ? extension->required_blocks(record.id()) : 0;
     if (!table.fits(index, blocks + unsigned(altitude_bits != 0), end)) {
@@ -76,7 +75,7 @@ bool AP_Mission_Storage::store(uint16_t index, const Record &record, uint16_t co
     }
     // An entry belongs to the record it was written for, so the record
     // goes first and a failure leaves the item at its base value.
-    if (!write(index, record)) {
+    if (!write_record()) {
         return false;
     }
     if (extension == nullptr && !altitude_bits) {
