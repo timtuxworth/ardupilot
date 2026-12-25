@@ -7814,54 +7814,58 @@ return update()
     def MAVLinkPrivateNinthLink(self):
         '''NO_FORWARD works on the ninth MAVLink link'''
         private, public = self.connect_ten_mavlink_links({"MAV9_OPTIONS": 2})
-        # messages are only forwarded to links which have been heard from
-        for conn in private, public:
-            conn.mav.heartbeat_send(mavutil.mavlink.MAV_TYPE_GCS, mavutil.mavlink.MAV_AUTOPILOT_INVALID, 0, 0, 0)
-        # a private link still gets messages targeted at it, which shows its route is known
-        for i in range(30):
-            self.mav.mav.command_long_send(7, 7, mavutil.mavlink.MAV_CMD_USER_1, 0, 0, 0, 0, 0, 0, 0, 0)
-            if private.recv_match(type="COMMAND_LONG", blocking=True, timeout=1) is not None:
-                break
-            self.drain_mav()
-        else:
-            raise NotAchievedException("No route learned for the private link")
-        for i in range(30):
-            self.mav.mav.named_value_float_send(0, b"FWDTEST", i)
-            if public.recv_match(type="NAMED_VALUE_FLOAT", blocking=True, timeout=1) is not None:
-                break
-            self.drain_mav()
-        else:
-            raise NotAchievedException("Nothing forwarded to the public link")
-        if private.recv_match(type="NAMED_VALUE_FLOAT", blocking=True, timeout=3) is not None:
-            raise NotAchievedException("Message forwarded to a private link")
-        for conn in private, public:
-            conn.close()
+        try:
+            # messages are only forwarded to links which have been heard from
+            for conn in private, public:
+                conn.mav.heartbeat_send(mavutil.mavlink.MAV_TYPE_GCS, mavutil.mavlink.MAV_AUTOPILOT_INVALID, 0, 0, 0)
+            # a private link still gets messages targeted at it, which shows its route is known
+            for i in range(30):
+                self.mav.mav.command_long_send(7, 7, mavutil.mavlink.MAV_CMD_USER_1, 0, 0, 0, 0, 0, 0, 0, 0)
+                if private.recv_match(type="COMMAND_LONG", blocking=True, timeout=1) is not None:
+                    break
+                self.drain_mav()
+            else:
+                raise NotAchievedException("No route learned for the private link")
+            for i in range(30):
+                self.mav.mav.named_value_float_send(0, b"FWDTEST", i)
+                if public.recv_match(type="NAMED_VALUE_FLOAT", blocking=True, timeout=1) is not None:
+                    break
+                self.drain_mav()
+            else:
+                raise NotAchievedException("Nothing forwarded to the public link")
+            if private.recv_match(type="NAMED_VALUE_FLOAT", blocking=True, timeout=3) is not None:
+                raise NotAchievedException("Message forwarded to a private link")
+        finally:
+            for conn in private, public:
+                conn.close()
 
     def OADatabaseTenthLink(self):
         '''obstacle database items are sent on the tenth MAVLink link'''
-        ninth, conn = self.connect_ten_mavlink_links({
+        ninth, tenth = self.connect_ten_mavlink_links({
             "PRX1_TYPE": 2,  # AP_Proximity_MAV
             "OA_TYPE": 2,
             "OA_DB_OUTPUT": 3,  # send all items
         })
-        self.wait_ekf_happy()  # the database needs a position
-        conn.mav.command_long_send(1, 1, mavutil.mavlink.MAV_CMD_SET_MESSAGE_INTERVAL, 0,
-                                   mavutil.mavlink.MAVLINK_MSG_ID_ADSB_VEHICLE, 100000, 0, 0, 0, 0, 0)
-        tstart = self.get_sim_time()
-        while conn.recv_match(type="ADSB_VEHICLE") is None:
-            if self.get_sim_time_cached() - tstart > 30:
-                raise NotAchievedException("No obstacle database item on the tenth link")
-            self.ap_proximity_mav_obstacle_distance_send({
-                "distances": [500],
-                "min_distance": 50,
-                "max_distance": 2000,
-                "increment_f": 45,
-                "angle_offset": 0,
-            })
-            self.delay_sim_time(0.5, reason="database to send")
-            self.drain_mav()
-        ninth.close()
-        conn.close()
+        try:
+            self.wait_ekf_happy()  # the database needs a position
+            tenth.mav.command_long_send(1, 1, mavutil.mavlink.MAV_CMD_SET_MESSAGE_INTERVAL, 0,
+                                        mavutil.mavlink.MAVLINK_MSG_ID_ADSB_VEHICLE, 100000, 0, 0, 0, 0, 0)
+            tstart = self.get_sim_time()
+            while tenth.recv_match(type="ADSB_VEHICLE") is None:
+                if self.get_sim_time_cached() - tstart > 30:
+                    raise NotAchievedException("No obstacle database item on the tenth link")
+                self.ap_proximity_mav_obstacle_distance_send({
+                    "distances": [500],
+                    "min_distance": 50,
+                    "max_distance": 2000,
+                    "increment_f": 45,
+                    "angle_offset": 0,
+                })
+                self.delay_sim_time(0.5, reason="database to send")
+                self.drain_mav()
+        finally:
+            for conn in ninth, tenth:
+                conn.close()
 
     def REQUIRE_LOCATION_FOR_ARMING(self):
         '''check DriveOption::REQUIRE_POSITION_FOR_ARMING works'''
