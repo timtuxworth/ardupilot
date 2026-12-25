@@ -15,7 +15,9 @@ public:
         float param4;
         static uint8_t blocks(uint16_t command) {
             switch (command) {
+#if AP_MISSION_MAV_CMD_DO_MOUNT_CONTROL_ENABLED
             case MAV_CMD_DO_MOUNT_CONTROL:
+#endif  // AP_MISSION_MAV_CMD_DO_MOUNT_CONTROL_ENABLED
             case MAV_CMD_NAV_WAYPOINT:
             case MAV_CMD_NAV_SCRIPT_TIME:
             case MAV_CMD_NAV_ATTITUDE_TIME:

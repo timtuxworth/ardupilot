@@ -66,7 +66,13 @@ bool AP_Mission_Storage::Extension::valid(uint16_t command) const
         MAV_CMD_NAV_LAND, MAV_CMD_NAV_TAKEOFF, MAV_CMD_NAV_LOITER_UNLIM, MAV_CMD_NAV_LOITER_TO_ALT,
         MAV_CMD_DO_SET_ROI_LOCATION, MAV_CMD_DO_SET_ROI_NONE, MAV_CMD_SET_CAMERA_ZOOM, MAV_CMD_SET_CAMERA_FOCUS,
         MAV_CMD_VIDEO_START_CAPTURE, MAV_CMD_VIDEO_STOP_CAPTURE,
-        MAV_CMD_DO_MOUNT_CONTROL, MAV_CMD_NAV_VTOL_TAKEOFF, MAV_CMD_NAV_VTOL_LAND, MAV_CMD_DO_SET_ROI,
+#if AP_MISSION_MAV_CMD_DO_MOUNT_CONTROL_ENABLED
+        MAV_CMD_DO_MOUNT_CONTROL,
+#endif  // AP_MISSION_MAV_CMD_DO_MOUNT_CONTROL_ENABLED
+        MAV_CMD_NAV_VTOL_TAKEOFF, MAV_CMD_NAV_VTOL_LAND,
+#if AP_MISSION_MAV_CMD_DO_SET_ROI_ENABLED
+        MAV_CMD_DO_SET_ROI,
+#endif  // AP_MISSION_MAV_CMD_DO_SET_ROI_ENABLED
         MAV_CMD_DO_SET_CAM_TRIGG_DIST,
         MAV_CMD_DO_GO_AROUND, MAV_CMD_DO_DIGICAM_CONTROL, MAV_CMD_DO_FENCE_ENABLE, MAV_CMD_DO_AUTOTUNE_ENABLE,
         MAV_CMD_DO_VTOL_TRANSITION,
@@ -79,7 +85,13 @@ bool AP_Mission_Storage::Extension::valid(uint16_t command) const
         LAND_TAKEOFF, LAND_TAKEOFF, FINITE3, FINITE3,
         NAN1, NAN1, NAN1, NAN1,
         NAN1, NAN1,
-        ANY_FINITE3, ANY_FINITE3, ANY_FINITE3, ANY_FINITE3,
+#if AP_MISSION_MAV_CMD_DO_MOUNT_CONTROL_ENABLED
+        ANY_FINITE3,
+#endif  // AP_MISSION_MAV_CMD_DO_MOUNT_CONTROL_ENABLED
+        ANY_FINITE3, ANY_FINITE3,
+#if AP_MISSION_MAV_CMD_DO_SET_ROI_ENABLED
+        ANY_FINITE3,
+#endif  // AP_MISSION_MAV_CMD_DO_SET_ROI_ENABLED
         ANY_NAN3,
         ANY_ZERO3, ANY_ZERO3, ANY_ZERO3, ANY_ZERO3,
         ANY_ZERO3,
@@ -2226,9 +2238,11 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
     case MAV_CMD_NAV_VTOL_LAND:
         preserve_pair(optional_value(packet.param3), optional_value(packet.param4));
         break;
+#if AP_MISSION_MAV_CMD_DO_SET_ROI_ENABLED
     case MAV_CMD_DO_SET_ROI:
         preserve_pair(packet.param2, packet.param3);
         break;
+#endif  // AP_MISSION_MAV_CMD_DO_SET_ROI_ENABLED
     case MAV_CMD_DO_GO_AROUND:
         preserve_scalar(packet.param1, 0);
         break;
@@ -2245,6 +2259,7 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
             preserve_scalar(packet.z, 0);
         }
         break;
+#if AP_MISSION_MAV_CMD_DO_MOUNT_CONTROL_ENABLED
     case MAV_CMD_DO_MOUNT_CONTROL:
         if (isfinite(packet.z) && (fpclassify(packet.param4) != FP_ZERO || packet.x != 0 || packet.y != 0 ||
                                    packet.z < float(MAV_MOUNT_MODE_MAVLINK_TARGETING) ||
@@ -2255,6 +2270,7 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
             cmd.has_extension = true;
         }
         break;
+#endif  // AP_MISSION_MAV_CMD_DO_MOUNT_CONTROL_ENABLED
     case MAV_CMD_DO_SET_ROI_LOCATION:
     case MAV_CMD_DO_SET_ROI_NONE:
     case MAV_CMD_SET_CAMERA_ZOOM:
@@ -2885,10 +2901,12 @@ bool AP_Mission::mission_cmd_to_mavlink_int(const AP_Mission::Mission_Command& c
             packet.param3 = ext.param1;
             packet.param4 = ext.param3;
             break;
+#if AP_MISSION_MAV_CMD_DO_SET_ROI_ENABLED
         case MAV_CMD_DO_SET_ROI:
             packet.param2 = ext.param1;
             packet.param3 = ext.param3;
             break;
+#endif  // AP_MISSION_MAV_CMD_DO_SET_ROI_ENABLED
         case MAV_CMD_DO_GO_AROUND:
         case MAV_CMD_DO_SET_ROI_LOCATION:
         case MAV_CMD_DO_SET_ROI_NONE:
@@ -2914,12 +2932,14 @@ bool AP_Mission::mission_cmd_to_mavlink_int(const AP_Mission::Mission_Command& c
         case MAV_CMD_DO_DIGICAM_CONTROL:
             packet.z = ext.param1;
             break;
+#if AP_MISSION_MAV_CMD_DO_MOUNT_CONTROL_ENABLED
         case MAV_CMD_DO_MOUNT_CONTROL:
             packet.param4 = ext.param1;
             packet.z = ext.param3;
             memcpy(&packet.x, &ext.param2, sizeof(packet.x));
             memcpy(&packet.y, &ext.param4, sizeof(packet.y));
             break;
+#endif  // AP_MISSION_MAV_CMD_DO_MOUNT_CONTROL_ENABLED
         }
     }
     if (cmd.has_extension && (cmd.id == MAV_CMD_NAV_SCRIPT_TIME || cmd.id == MAV_CMD_NAV_ATTITUDE_TIME ||
