@@ -337,7 +337,7 @@ void Sub::do_loiter_time(const AP_Mission::Mission_Command& cmd)
 
     // setup loiter timer
     loiter_time     = 0;
-    loiter_time_max = cmd.p1;     // units are (seconds)
+    loiter_time_max_ms = cmd.get_loiter_time_ms();
 }
 
 #if NAV_GUIDED
@@ -473,7 +473,7 @@ bool Sub::verify_loiter_time()
     }
 
     // check if loiter timer has run out
-    return (((AP_HAL::millis() - loiter_time) / 1000) >= loiter_time_max);
+    return AP_HAL::millis() - loiter_time >= loiter_time_max_ms;
 }
 
 // verify_circle - check if we have circled the point enough
