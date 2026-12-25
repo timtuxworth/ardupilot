@@ -1,5 +1,9 @@
 #include "Plane.h"
 
+// Only SITL executes MAV_CMD_CONDITION_GATE. Elsewhere it is stored and
+// transferred, then skipped like any command Plane does not know.
+#define PLANE_EXECUTES_WIDE_CMD (AP_MISSION_EXTENSIONS_ENABLED && CONFIG_HAL_BOARD == HAL_BOARD_SITL)
+
 /********************************************************************************/
 // Command Event Handlers
 /********************************************************************************/
@@ -126,11 +130,11 @@ bool Plane::start_command(const AP_Mission::Mission_Command& cmd)
     // Conditional commands
 
 
-#if AP_MISSION_EXTENSIONS_ENABLED
+#if PLANE_EXECUTES_WIDE_CMD
     case MAV_CMD_CONDITION_GATE:
         // The next navigation command may not be loaded until after start.
         break;
-#endif // AP_MISSION_EXTENSIONS_ENABLED
+#endif // PLANE_EXECUTES_WIDE_CMD
 
     case MAV_CMD_CONDITION_DELAY:
         do_wait_delay(cmd);
@@ -310,7 +314,7 @@ bool Plane::verify_command(const AP_Mission::Mission_Command& cmd)        // Ret
     // Conditional commands
 
 
-#if AP_MISSION_EXTENSIONS_ENABLED
+#if PLANE_EXECUTES_WIDE_CMD
     case MAV_CMD_CONDITION_GATE: {
         // Project the displacement from the command location onto the active leg.
         // A positive projection means we have passed the plane through it.
@@ -333,7 +337,7 @@ bool Plane::verify_command(const AP_Mission::Mission_Command& cmd)        // Ret
         }
         return is_positive(length_sq) && projection >= 0;
     }
-#endif // AP_MISSION_EXTENSIONS_ENABLED
+#endif // PLANE_EXECUTES_WIDE_CMD
 
     case MAV_CMD_CONDITION_DELAY:
         return verify_wait_delay();
