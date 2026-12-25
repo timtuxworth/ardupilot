@@ -346,8 +346,8 @@ altitude leaves the condition unsatisfied.
 **Legacy firmware has no substitute for this record.** It would skip the
 item, so the version word of a mission holding one is `0x010065AE` instead of
 `0x65AE`. Legacy firmware does not recognise it and clears the mission. This
-firmware accepts either value, and a build that cannot execute the command
-treats the marked mission as unavailable and leaves it alone.
+firmware accepts either value, including a build that cannot execute the
+command, which skips the item like any command it does not know.
 
 The marker is written before the first such record, in the same storage
 area, by `AP_Mission_Storage::mark_wide()`. Nothing is written if that

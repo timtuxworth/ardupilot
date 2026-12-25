@@ -51,11 +51,11 @@
 
 #ifndef AP_MISSION_INDEX_DISARMED_US
 // most time one index_update() call may spend building the index when
-// disarmed, if the scheduler allows that long
+// disarmed. The scheduler task is declared at 200 us, which caps it
 #define AP_MISSION_INDEX_DISARMED_US 4000
 #endif // AP_MISSION_INDEX_DISARMED_US
 
 #ifndef AP_MISSION_INDEX_ARMED_US
-// and when armed
+// and when armed, under the same cap
 #define AP_MISSION_INDEX_ARMED_US 300
 #endif // AP_MISSION_INDEX_ARMED_US
