@@ -157,6 +157,7 @@ HAL_Semaphore AP_Mission::_rsem;
 /// init - initialises this library including checks the version in eeprom matches this library
 void AP_Mission::init()
 {
+    _unknown_format = false;
     bool available = true;
 #if AP_SDCARD_STORAGE_ENABLED
     const uint16_t size_kb = AP_BoardConfig::get_sdcard_mission_kb();
@@ -177,7 +178,7 @@ void AP_Mission::init()
     if (_commands_max == 0 || _cmd_total.get() < 0 || _cmd_total.get() > _commands_max) {
         // Leave the saved count intact so restoring the file or firmware works.
         _cmd_total.set(0);
-        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Mission storage unavailable");
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, _unknown_format ? "Mission format unknown: clear it" : "Mission storage unavailable");
     }
 
 #if AP_MISSION_EXTENSIONS_ENABLED
@@ -416,6 +417,10 @@ bool AP_Mission::clear()
         return false;
     }
 
+    if (_unknown_format && !reinitialise_storage()) {
+        return false;
+    }
+
     // remove all commands
     truncate(0);
 
@@ -434,6 +439,10 @@ bool AP_Mission::clear()
 void AP_Mission::truncate(uint16_t index)
 {
     WITH_SEMAPHORE(_rsem);
+    // the start of an upload replaces a format this firmware does not know
+    if (_unknown_format && !reinitialise_storage()) {
+        return;
+    }
     if ((unsigned)_cmd_total > index) {
 #if AP_MISSION_EXTENSIONS_ENABLED
         _storage.truncate(index);
@@ -1269,7 +1278,7 @@ bool AP_Mission::write_cmd_to_storage(uint16_t index, const Mission_Command& cmd
     WITH_SEMAPHORE(_rsem);
 
     // range check cmd's index
-    if (index >= num_commands_max()) {
+    if (index >= num_commands_max() || _unknown_format) {
         return false;
     }
 
@@ -3334,6 +3343,26 @@ void AP_Mission::increment_jump_times_run(Mission_Command& cmd, jump_tracking_ar
     return;
 }
 
+// an explicit clear replaces a format this firmware does not know
+bool AP_Mission::reinitialise_storage()
+{
+    WITH_SEMAPHORE(_rsem);
+    if (!_storage.set_version(AP_MISSION_EEPROM_VERSION)) {
+        return false;
+    }
+    _unknown_format = false;
+    _commands_max = _storage.capacity();
+    _cmd_total.set_and_save(0);
+#if AP_MISSION_EXTENSIONS_ENABLED
+    _storage.truncate(0);
+#endif
+#if AP_MISSION_INDEX_ENABLED
+    _index.reset();
+#endif // AP_MISSION_INDEX_ENABLED
+    _last_change_time_ms = AP_HAL::millis();
+    return true;
+}
+
 bool AP_Mission::check_eeprom_version()
 {
     uint32_t version;
@@ -3346,6 +3375,7 @@ bool AP_Mission::check_eeprom_version()
     // Only initialise erased storage. A different format may belong to
     // newer firmware and must survive a downgrade.
     if (version != 0 && version != UINT32_MAX) {
+        _unknown_format = true;
         return false;
     }
     return clear() && _storage.set_version(AP_MISSION_EEPROM_VERSION);
