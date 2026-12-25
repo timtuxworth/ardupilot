@@ -444,7 +444,17 @@ public:
         const char *type() const;
 
         // comparison operator (relies on all bytes in the structure even if they may not be used)
-        bool operator ==(const Mission_Command &b) const { return (memcmp(this, &b, sizeof(Mission_Command)) == 0); }
+        // the wire altitude bits only change what is downloaded, so they do not make a different command
+        bool operator ==(const Mission_Command &b) const {
+#if AP_MISSION_EXTENSIONS_ENABLED
+            if (altitude_bits != b.altitude_bits) {
+                Mission_Command same_bits = *this;
+                same_bits.altitude_bits = b.altitude_bits;
+                return same_bits == b;
+            }
+#endif
+            return (memcmp(this, &b, sizeof(Mission_Command)) == 0);
+        }
         bool operator !=(const Mission_Command &b) const { return !operator==(b); }
 
 #if AP_MISSION_EXTENSIONS_ENABLED

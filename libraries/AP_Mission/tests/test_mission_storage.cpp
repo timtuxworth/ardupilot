@@ -169,6 +169,27 @@ TEST(MissionStorage, WaypointParameters)
     EXPECT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_INVALID_PARAM3);
 }
 
+TEST(MissionStorage, WireAltitudeDoesNotMakeADifferentCommand)
+{
+    mavlink_mission_item_int_t item {};
+    item.command = MAV_CMD_NAV_WAYPOINT;
+    item.frame = MAV_FRAME_GLOBAL_RELATIVE_ALT;
+    item.x = -353629381;
+    item.y = 1491650857;
+    AP_Mission::Mission_Command a {};
+    AP_Mission::Mission_Command b {};
+    item.z = 10.0f;
+    ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, a), MAV_MISSION_ACCEPTED);
+    item.z = 10.001f;
+    ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, b), MAV_MISSION_ACCEPTED);
+    ASSERT_EQ(a.content.location.alt, b.content.location.alt);
+    ASSERT_NE(a.altitude_bits, b.altitude_bits);
+    EXPECT_TRUE(a == b);
+    // another field still does
+    b.p1 = 1;
+    EXPECT_TRUE(a != b);
+}
+
 TEST(MissionStorage, CentimetreAltitudeNeedsNoBits)
 {
     mavlink_mission_item_int_t item {};
