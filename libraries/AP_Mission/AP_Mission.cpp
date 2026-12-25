@@ -493,6 +493,16 @@ void AP_Mission::truncate(uint16_t index)
     }
 }
 
+// A full upload rewrites every item. The entries of the mission it
+// replaces would take table space until their items are reached.
+void AP_Mission::forget_extensions()
+{
+#if AP_MISSION_EXTENSIONS_ENABLED
+    WITH_SEMAPHORE(_rsem);
+    _storage.truncate(0);
+#endif  // AP_MISSION_EXTENSIONS_ENABLED
+}
+
 void AP_Mission::update_wide_marker()
 {
 #if AP_MISSION_EXTENSIONS_ENABLED

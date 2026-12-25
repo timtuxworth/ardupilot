@@ -248,6 +248,28 @@ def altitudes(old, new, instance):
     print("Altitude checks passed")
 
 
+def overwrite(new, instance):
+    """A mission which fits is accepted over one whose extensions sit in later items."""
+    boot = functools.partial(start_sitl, instance=instance)
+
+    def precise(i):
+        return (16, 1.75, 5.25, 7.75, 90.125, LOC[0] + i, LOC[1], 100.0)
+
+    def plain(i):
+        return (16, 0, 0, 0, 0, LOC[0] + i, LOC[1], 100.0)
+
+    early = [HOME] + [precise(i) for i in range(120)] + [plain(i) for i in range(120, 370)]
+    late = [HOME] + [plain(i) for i in range(250)] + [precise(i) for i in range(250, 370)]
+    with tempfile.TemporaryDirectory() as directory:
+        with boot(new, directory) as link:
+            upload(link, late)
+            upload(link, early)
+            check(link, early)
+            upload(link, late)
+            check(link, late)
+    print("Overwrite checks passed")
+
+
 def exercise(old, new, sd_kb, instance):
     boot = functools.partial(start_sitl, instance=instance)
     with tempfile.TemporaryDirectory() as directory:
@@ -289,7 +311,8 @@ if __name__ == "__main__":
     parser.add_argument("new", type=Path)
     parser.add_argument("--storage", type=int, choices=(0, 64), default=0)
     parser.add_argument("--instance", type=int, default=78)
-    parser.add_argument("--mode", choices=("all", "precision", "wide", "unsupported", "unknown", "altitude"), default="all",
+    parser.add_argument("--mode", default="all",
+                        choices=("all", "precision", "wide", "unsupported", "unknown", "altitude", "overwrite"),
                         help="unsupported expects firmware built without AP_MISSION_EXTENSIONS_ENABLED")
     args = parser.parse_args()
     old, new = args.old.resolve(), args.new.resolve()
@@ -297,6 +320,8 @@ if __name__ == "__main__":
         exercise(old, new, args.storage, args.instance)
     if args.mode in ("all", "altitude") and not args.storage:
         altitudes(old, new, args.instance)
+    if args.mode in ("all", "overwrite") and not args.storage:
+        overwrite(new, args.instance)
     if args.mode in ("all", "wide"):
         wide(old, new, args.storage, args.instance)
     if args.mode in ("all", "unknown") and args.storage:
