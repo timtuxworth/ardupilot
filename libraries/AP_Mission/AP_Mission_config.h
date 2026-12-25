@@ -26,10 +26,10 @@
 #endif  // AP_MISSION_GLOBAL_INT_FRAMES_ENABLED
 
 // store commands that do not fit a legacy record (16-bit ids with a
-// location, exact parameters). Off by default on hardware: it costs
-// about 8KB of flash. Enabled in SITL.
+// location, exact parameters). Off by default on flight controllers: it
+// costs about 8KB of flash. On in SITL and Linux builds.
 #ifndef AP_MISSION_EXTENSIONS_ENABLED
-#define AP_MISSION_EXTENSIONS_ENABLED (AP_MISSION_ENABLED && CONFIG_HAL_BOARD == HAL_BOARD_SITL)
+#define AP_MISSION_EXTENSIONS_ENABLED (AP_MISSION_ENABLED && (CONFIG_HAL_BOARD == HAL_BOARD_SITL || CONFIG_HAL_BOARD == HAL_BOARD_LINUX))
 #endif
 
 // answer questions about the mission contents from an index built in the
