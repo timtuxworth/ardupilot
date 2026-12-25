@@ -152,8 +152,7 @@ TEST(MissionStorage, WaypointParameters)
     item.param4 = -12.5f;
     ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
     ASSERT_TRUE(cmd.has_extension);
-    EXPECT_FALSE(cmd.extension.valid(item.command, 2));
-    EXPECT_TRUE(cmd.extension.valid(item.command, 3));
+    EXPECT_TRUE(cmd.extension.valid(item.command));
     EXPECT_EQ(cmd.get_loiter_time_ms(), 750U);
     EXPECT_FLOAT_EQ(cmd.waypoint_acceptance_m(), item.param2);
     EXPECT_FLOAT_EQ(cmd.waypoint_passby_m(), item.param3);
@@ -257,8 +256,7 @@ TEST(MissionStorage, PrecisionBlocks)
     ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
     ASSERT_TRUE(cmd.has_extension);
     EXPECT_EQ(cmd.get_loiter_time_ms(), 750U);
-    EXPECT_FALSE(cmd.extension.valid(item.command, 3));
-    EXPECT_TRUE(cmd.extension.valid(item.command, 4));
+    EXPECT_TRUE(cmd.extension.valid(item.command));
     EXPECT_EQ(Extension::blocks(item.command), 1);
 
     item.command = MAV_CMD_NAV_ATTITUDE_TIME;
@@ -291,8 +289,7 @@ TEST(MissionStorage, GuidedLimits)
     EXPECT_EQ(cmd.p1, 1);
     EXPECT_FLOAT_EQ(cmd.precise_p1(), 0.75f);
     EXPECT_EQ(cmd.guided_timeout_ms(), 750U);
-    EXPECT_FALSE(cmd.extension.valid(cmd.id, 4));
-    EXPECT_TRUE(cmd.extension.valid(cmd.id, 5));
+    EXPECT_TRUE(cmd.extension.valid(cmd.id));
     item.param1 = 0.0005f;
     ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
     EXPECT_EQ(cmd.p1, 1);
@@ -403,7 +400,7 @@ TEST(MissionStorage, GimbalModes)
     item.x = GIMBAL_MANAGER_FLAGS_NEUTRAL;
     ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
     ASSERT_TRUE(cmd.has_extension);
-    EXPECT_TRUE(cmd.extension.valid(item.command, 4));
+    EXPECT_TRUE(cmd.extension.valid(item.command));
     item.x = 256;
     EXPECT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_INVALID_PARAM5_X);
 }

@@ -56,92 +56,116 @@ const AP_Param::GroupInfo AP_Mission::var_info[] = {
 extern const AP_HAL::HAL& hal;
 
 #if AP_MISSION_EXTENSIONS_ENABLED
-bool AP_Mission_Storage::Extension::valid(uint16_t command, uint16_t version) const
+bool AP_Mission_Storage::Extension::valid(uint16_t command) const
 {
-    if (version >= 6) {
-        switch (command) {
-        case MAV_CMD_NAV_LAND:
-        case MAV_CMD_NAV_TAKEOFF:
-            return isfinite(param1) && param1 >= 0 && param1 <= UINT16_MAX &&
-                   (is_zero(param3) || (is_equal(param3, 1.0f) && isfinite(param2) && isfinite(param4)));
-        case MAV_CMD_NAV_LOITER_UNLIM:
-        case MAV_CMD_NAV_LOITER_TO_ALT:
-            return isfinite(param1) && param1 >= 0 && param1 <= UINT16_MAX && isfinite(param3);
-        case MAV_CMD_DO_SET_ROI_LOCATION:
-        case MAV_CMD_DO_SET_ROI_NONE:
-        case MAV_CMD_SET_CAMERA_ZOOM:
-        case MAV_CMD_SET_CAMERA_FOCUS:
-        case MAV_CMD_VIDEO_START_CAPTURE:
-        case MAV_CMD_VIDEO_STOP_CAPTURE:
-            return isnan(param1) && is_zero(param3);
-        case MAV_CMD_DO_MOUNT_CONTROL:
-            // The last eight bytes are the two int32 coordinates.
-            return isfinite(param1) && isfinite(param3);
-        case MAV_CMD_NAV_VTOL_TAKEOFF:
-        case MAV_CMD_NAV_VTOL_LAND:
-        case MAV_CMD_DO_SET_ROI:
-            return isfinite(param1) && isfinite(param3);
-        case MAV_CMD_DO_SET_CAM_TRIGG_DIST:
-            return isfinite(param1) && (isnan(param3) || is_zero(param3));
-        case MAV_CMD_DO_GO_AROUND:
-        case MAV_CMD_DO_DIGICAM_CONTROL:
-        case MAV_CMD_DO_FENCE_ENABLE:
-        case MAV_CMD_DO_AUTOTUNE_ENABLE:
-        case MAV_CMD_DO_VTOL_TRANSITION:
-            return isfinite(param1) && is_zero(param3);
+    // param1 must be finite and within [lo, hi]. param3 is then checked
+    // as selected below.
+    float lo = 0;
+    float hi = UINT16_MAX;
+    enum class P3 : uint8_t { ZERO, FINITE, ZERO_OR_NAN, WIDE } p3 = P3::ZERO;
+    bool whole = false;
+    switch (command) {
+    case MAV_CMD_NAV_LAND:
+    case MAV_CMD_NAV_TAKEOFF:
+        if (!is_zero(param3) && !(is_equal(param3, 1.0f) && isfinite(param2) && isfinite(param4))) {
+            return false;
         }
-    }
-    if (version >= 5 && isfinite(param1) && isfinite(param3) && is_zero(param3)) {
-        switch (command) {
-        case MAV_CMD_DO_GUIDED_LIMITS:
-        case MAV_CMD_DO_SET_RESUME_REPEAT_DIST:
-            return param1 >= 0 && param1 <= UINT16_MAX;
-        case MAV_CMD_NAV_ALTITUDE_WAIT:
-            return param1 >= 0 && param1 <= UINT8_MAX;
-        case MAV_CMD_DO_ENGINE_CONTROL:
-        case MAV_CMD_NAV_PAYLOAD_PLACE:
-            return param1 >= 0 && param1 <= 655.35f;
-        case MAV_CMD_DO_SET_ROI_WPNEXT_OFFSET:
-            return param1 >= -327.68f && param1 <= 327.67f;
+        p3 = P3::FINITE;
+        break;
+    case MAV_CMD_NAV_LOITER_UNLIM:
+    case MAV_CMD_NAV_LOITER_TO_ALT:
+        p3 = P3::FINITE;
+        break;
+    case MAV_CMD_DO_SET_ROI_LOCATION:
+    case MAV_CMD_DO_SET_ROI_NONE:
+    case MAV_CMD_SET_CAMERA_ZOOM:
+    case MAV_CMD_SET_CAMERA_FOCUS:
+    case MAV_CMD_VIDEO_START_CAPTURE:
+    case MAV_CMD_VIDEO_STOP_CAPTURE:
+        return isnan(param1) && is_zero(param3);
+    case MAV_CMD_DO_MOUNT_CONTROL:
+    case MAV_CMD_NAV_VTOL_TAKEOFF:
+    case MAV_CMD_NAV_VTOL_LAND:
+    case MAV_CMD_DO_SET_ROI:
+        lo = -FLT_MAX;
+        hi = FLT_MAX;
+        p3 = P3::FINITE;
+        break;
+    case MAV_CMD_DO_SET_CAM_TRIGG_DIST:
+        lo = -FLT_MAX;
+        hi = FLT_MAX;
+        p3 = P3::ZERO_OR_NAN;
+        break;
+    case MAV_CMD_DO_GO_AROUND:
+    case MAV_CMD_DO_DIGICAM_CONTROL:
+    case MAV_CMD_DO_FENCE_ENABLE:
+    case MAV_CMD_DO_AUTOTUNE_ENABLE:
+    case MAV_CMD_DO_VTOL_TRANSITION:
+        lo = -FLT_MAX;
+        hi = FLT_MAX;
+        break;
+    case MAV_CMD_DO_GUIDED_LIMITS:
+    case MAV_CMD_DO_SET_RESUME_REPEAT_DIST:
+    case MAV_CMD_NAV_SPLINE_WAYPOINT:
+    case MAV_CMD_NAV_ARC_WAYPOINT:
+        break;
+    case MAV_CMD_NAV_ALTITUDE_WAIT:
+        hi = UINT8_MAX;
+        break;
+    case MAV_CMD_DO_ENGINE_CONTROL:
+    case MAV_CMD_NAV_PAYLOAD_PLACE:
+        hi = 655.35f;
+        break;
+    case MAV_CMD_DO_SET_ROI_WPNEXT_OFFSET:
+        lo = -327.68f;
+        hi = 327.67f;
+        break;
+    case MAV_CMD_NAV_SCRIPT_TIME:
+        return isfinite(param1) && param1 >= 0 && param1 <= 255 && param1 <= floorf(param1) &&
+               isfinite(param2) && param2 >= 0 && param2 <= 255 && isfinite(param3) && isfinite(param4);
+    case MAV_CMD_NAV_ATTITUDE_TIME:
+        return isfinite(param1) && param1 >= 0 && param1 <= UINT16_MAX &&
+               isfinite(param2) && fabsf(param2) <= 180 && isfinite(param3) && fabsf(param3) <= 90 &&
+               isfinite(param4) && param4 >= -180 && param4 <= 360;
+    case MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW:
+        // Mode-only requests can omit both pairs. The mode flags
+        // live in the base record and are checked at upload.
+        return !isinf(param1) && !isinf(param2) && !isinf(param3) && !isinf(param4);
+    case MAV_CMD_NAV_WAYPOINT:
+        if (!isfinite(param2) || param2 < 0 || param2 > UINT16_MAX || isinf(param4)) {
+            return false;
         }
-    }
-    if (version >= 4) {
-        switch (command) {
-        case MAV_CMD_NAV_SCRIPT_TIME:
-            return isfinite(param1) && param1 >= 0 && param1 <= 255 && param1 <= floorf(param1) &&
-                   isfinite(param2) && param2 >= 0 && param2 <= 255 && isfinite(param3) && isfinite(param4);
-        case MAV_CMD_NAV_ATTITUDE_TIME:
-            return isfinite(param1) && param1 >= 0 && param1 <= UINT16_MAX &&
-                   isfinite(param2) && fabsf(param2) <= 180 && isfinite(param3) && fabsf(param3) <= 90 &&
-                   isfinite(param4) && param4 >= -180 && param4 <= 360;
-        case MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW:
-            // Mode-only requests can omit both pairs. The mode flags
-            // live in the base record and are checked at upload.
-            return !isinf(param1) && !isinf(param2) && !isinf(param3) && !isinf(param4);
-        case MAV_CMD_NAV_SPLINE_WAYPOINT:
-        case MAV_CMD_NAV_LOITER_UNLIM:
-        case MAV_CMD_NAV_LOITER_TO_ALT:
-        case MAV_CMD_NAV_ARC_WAYPOINT:
-        case MAV_CMD_NAV_TAKEOFF:
-        case MAV_CMD_NAV_LAND:
-            return isfinite(param1) && param1 >= 0 && param1 <= UINT16_MAX && isfinite(param3) && is_zero(param3);
+        p3 = P3::WIDE;
+        break;
+    case MAV_CMD_NAV_LOITER_TURNS:
+        hi = 255;
+        p3 = P3::WIDE;
+        break;
+    case MAV_CMD_NAV_LOITER_TIME:
+        p3 = P3::WIDE;
+        break;
+    default:
+        if (command < 256 || !AP_Mission::cmd_has_location(command)) {
+            return false;
         }
+        lo = 1;
+        whole = true;
+        break;
     }
-    if (!isfinite(param1) || !isfinite(param3) || param1 < 0 || fabsf(param3) > UINT16_MAX) {
+    if (!isfinite(param1) || param1 < lo || param1 > hi || (whole && param1 > floorf(param1))) {
         return false;
     }
-    switch (command) {
-    case MAV_CMD_NAV_WAYPOINT:
-        return version >= 3 && param1 <= UINT16_MAX && isfinite(param2) && param2 >= 0 &&
-               param2 <= UINT16_MAX && !isinf(param4);
-    case MAV_CMD_NAV_LOITER_TURNS:
-        return param1 <= 255;
-    case MAV_CMD_NAV_LOITER_TIME:
-        return version >= 2 && param1 <= UINT16_MAX;
-    default:
-        return version >= 2 && command >= 256 && AP_Mission::cmd_has_location(command) &&
-               param1 >= 1 && param1 <= UINT16_MAX && param1 <= floorf(param1) && is_zero(param3);
+    switch (p3) {
+    case P3::ZERO:
+        return is_zero(param3);
+    case P3::FINITE:
+        return isfinite(param3);
+    case P3::ZERO_OR_NAN:
+        return isnan(param3) || is_zero(param3);
+    case P3::WIDE:
+        break;
     }
+    return isfinite(param3) && fabsf(param3) <= UINT16_MAX;
 }
 #endif
 
