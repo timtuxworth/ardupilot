@@ -4024,14 +4024,14 @@ bool AP_Mission::cmd_has_location(const uint16_t command)
 
 #if AP_MISSION_INDEX_ENABLED
 // index more commands, for as long as the time budget allows
-void AP_Mission::index_update()
+void AP_Mission::index_update(uint32_t limit_us)
 {
     if (!index_pending()) {
         return;
     }
     WITH_SEMAPHORE(_rsem);
     const IndexReader reader {*this};
-    const uint32_t budget_us = hal.util->get_soft_armed() ? AP_MISSION_INDEX_ARMED_US : AP_MISSION_INDEX_DISARMED_US;
+    const uint32_t budget_us = MIN(limit_us, uint32_t(hal.util->get_soft_armed() ? AP_MISSION_INDEX_ARMED_US : AP_MISSION_INDEX_DISARMED_US));
     const uint32_t start_us = AP_HAL::micros();
     do {
         if (_index.update(reader, _cmd_total, AP_HAL::millis(), AP_MISSION_INDEX_STEP_ITEMS) == 0) {
