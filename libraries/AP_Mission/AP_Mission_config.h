@@ -26,16 +26,16 @@
 #endif  // AP_MISSION_GLOBAL_INT_FRAMES_ENABLED
 
 // store commands that do not fit a legacy record (16-bit ids with a
-// location, exact parameters). Boards with 1MB of flash or less keep
-// the legacy records only.
+// location, exact parameters). Off by default on hardware: it costs
+// about 11KB of flash. Enabled in SITL.
 #ifndef AP_MISSION_EXTENSIONS_ENABLED
-#define AP_MISSION_EXTENSIONS_ENABLED (AP_MISSION_ENABLED && HAL_PROGRAM_SIZE_LIMIT_KB > 1024)
+#define AP_MISSION_EXTENSIONS_ENABLED (AP_MISSION_ENABLED && CONFIG_HAL_BOARD == HAL_BOARD_SITL)
 #endif
 
 // answer questions about the mission contents from an index built in the
 // background, instead of reading every command each time
 #ifndef AP_MISSION_INDEX_ENABLED
-#define AP_MISSION_INDEX_ENABLED (AP_MISSION_ENABLED && HAL_PROGRAM_SIZE_LIMIT_KB > 1024)
+#define AP_MISSION_INDEX_ENABLED (AP_MISSION_ENABLED && CONFIG_HAL_BOARD == HAL_BOARD_SITL)
 #endif
 
 #ifndef AP_MISSION_INDEX_LIST_MAX
