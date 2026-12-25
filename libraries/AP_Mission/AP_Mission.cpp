@@ -3462,8 +3462,13 @@ uint16_t AP_Mission::get_landing_sequence_start(const Location &current_loc)
     const AP_Mission_Index::List *listed = nullptr;
 #if AP_MISSION_INDEX_ENABLED
     // scan while the index is still being built for a new mission
-    if (!index_pending() && !_index.land_starts().overflow) {
-        listed = &_index.land_starts();
+    AP_Mission_Index::List indexed_list;
+    {
+        WITH_SEMAPHORE(_rsem);
+        if (!index_pending() && !_index.land_starts().overflow) {
+            indexed_list = _index.land_starts();
+            listed = &indexed_list;
+        }
     }
 #endif // AP_MISSION_INDEX_ENABLED
 
@@ -3549,8 +3554,13 @@ bool AP_Mission::jump_to_closest_mission_leg(const Location &current_loc)
     const AP_Mission_Index::List *listed = nullptr;
 #if AP_MISSION_INDEX_ENABLED
     // scan while the index is still being built for a new mission
-    if (!index_pending() && !_index.return_paths().overflow) {
-        listed = &_index.return_paths();
+    AP_Mission_Index::List indexed_list;
+    {
+        WITH_SEMAPHORE(_rsem);
+        if (!index_pending() && !_index.return_paths().overflow) {
+            indexed_list = _index.return_paths();
+            listed = &indexed_list;
+        }
     }
 #endif // AP_MISSION_INDEX_ENABLED
 
@@ -4123,16 +4133,19 @@ void AP_Mission::index_update(uint32_t limit_us)
 
 AP_Mission::ScanResult AP_Mission::find_item(MAV_CMD command) const
 {
+    WITH_SEMAPHORE(_rsem);
     return _index.find(command, _cmd_total);
 }
 
 AP_Mission::ScanResult AP_Mission::find_zero_alt_takeoff() const
 {
+    WITH_SEMAPHORE(_rsem);
     return _index.zero_alt_takeoff(_cmd_total);
 }
 
 AP_Mission::ScanResult AP_Mission::shortest_land_leg_m(float &leg_m) const
 {
+    WITH_SEMAPHORE(_rsem);
     return _index.shortest_land_leg(_cmd_total, leg_m);
 }
 
@@ -4142,6 +4155,7 @@ AP_Mission::ScanResult AP_Mission::shortest_land_leg_m(float &leg_m) const
  */
 bool AP_Mission::contains_terrain_alt_items(void) const
 {
+    WITH_SEMAPHORE(_rsem);
     return _index.terrain_alt(_cmd_total) != ScanResult::NOT_FOUND;
 }
 #else
