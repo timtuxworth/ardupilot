@@ -8,8 +8,7 @@ bool ModeRTL::_enter()
     plane.rtl.done_climb = false;
 #if HAL_QUADPLANE_ENABLED
     plane.vtol_approach_s.approach_stage = Plane::VTOLApproach::Stage::RTL;
-    fence_recovery_turn_ms = 0;
-    fence_recovery_progress_ms = 0;
+    reset_fence_recovery();
 
     // Quadplane specific checks
     if (plane.quadplane.available()) {
@@ -91,12 +90,18 @@ void ModeRTL::navigate()
 {
 #if HAL_QUADPLANE_ENABLED
     if (plane.quadplane.available()) {
-        const bool defer_landing = defer_qrtl_for_fence();
-        if (plane.quadplane.rtl_mode == QuadPlane::RTL_MODE::VTOL_APPROACH_QRTL) {
-            if (!defer_landing) {
-                fence_recovery_progress_ms = 0;
-            } else if (plane.vtol_approach_s.approach_stage == Plane::VTOLApproach::Stage::RTL &&
-                       fence_recovery_in_progress(false)) {
+        const int8_t rtl_mode = plane.quadplane.rtl_mode;
+        const bool vtol_approach = rtl_mode == QuadPlane::RTL_MODE::VTOL_APPROACH_QRTL;
+        const bool recovery_eligible = rtl_mode == QuadPlane::RTL_MODE::SWITCH_QRTL ||
+                                       (vtol_approach && plane.vtol_approach_s.approach_stage == Plane::VTOLApproach::Stage::RTL);
+        const bool defer_landing = recovery_eligible && defer_qrtl_for_fence();
+        if (!defer_landing || vtol_approach != fence_recovery_vtol_approach) {
+            reset_fence_recovery();
+        }
+        fence_recovery_vtol_approach = vtol_approach;
+
+        if (vtol_approach) {
+            if (defer_landing && fence_recovery_in_progress(false)) {
                 plane.nav_controller->update_waypoint(plane.current_loc, plane.next_WP_loc);
                 return;
             }
@@ -110,8 +115,7 @@ void ModeRTL::navigate()
             return;
         }
 
-        const bool recovering = defer_landing && plane.quadplane.rtl_mode == QuadPlane::RTL_MODE::SWITCH_QRTL &&
-                                fence_recovery_in_progress(true);
+        const bool recovering = defer_landing && fence_recovery_in_progress(true);
         if (recovering && plane.g.rtl_autoland == RtlAutoland::RTL_DISABLE) {
             plane.nav_controller->update_waypoint(plane.current_loc, plane.next_WP_loc);
             return;
@@ -183,6 +187,12 @@ uint16_t ModeRTL::qrtl_switch_radius() const
 {
     const uint16_t radius = abs(plane.g.rtl_radius);
     return radius == 0 ? abs(plane.aparm.loiter_radius) : radius;
+}
+
+void ModeRTL::reset_fence_recovery()
+{
+    fence_recovery_turn_ms = 0;
+    fence_recovery_progress_ms = 0;
 }
 
 bool ModeRTL::fence_recovery_in_progress(bool wait_for_turn)

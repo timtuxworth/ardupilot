@@ -502,6 +502,37 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
 
     def FenceRTLVtolApproachStalledRecovery(self):
         """Start the VTOL approach if fixed-wing recovery cannot get inside the fence."""
+        self.start_rtl_orbit_outside_tight_fence()
+        self.set_parameter('Q_RTL_MODE', 2)
+        self.delay_sim_time(15, reason='give fixed-wing fence recovery time before fallback')
+        self.assert_mode_is('RTL')
+        self.wait_altitude(70, 90, relative=True, timeout=5)
+        self.wait_message_field_values('FENCE_STATUS', {'breach_status': 1}, timeout=5)
+
+        self.wait_mode('QRTL', timeout=120)
+        self.wait_disarmed(timeout=180)
+
+    def FenceRTLApproachTimerReset(self):
+        """Start a fresh recovery window when the VTOL approach is re-enabled in RTL."""
+        self.start_rtl_orbit_outside_tight_fence()
+        self.set_parameter('Q_RTL_MODE', 2)
+        self.delay_sim_time(20, reason='use part of the first recovery window')
+        self.set_parameter('Q_RTL_MODE', 0)
+        self.delay_sim_time(20, reason='let the first recovery window expire while mode 2 is inactive')
+        self.assert_mode_is('RTL')
+        self.wait_message_field_values('FENCE_STATUS', {'breach_status': 1}, timeout=5)
+
+        self.set_parameter('Q_RTL_MODE', 2)
+        self.delay_sim_time(15, reason='check that the fresh window still defers descent')
+        self.assert_mode_is('RTL')
+        self.wait_altitude(70, 90, relative=True, timeout=3)
+        self.wait_message_field_values('FENCE_STATUS', {'breach_status': 1}, timeout=5)
+        self.wait_mode('QRTL', timeout=120)
+        self.wait_sensor_state(mavutil.mavlink.MAV_SYS_STATUS_GEOFENCE,
+                               present=True, enabled=True, healthy=True, timeout=120)
+        self.wait_disarmed(timeout=180)
+
+    def start_rtl_orbit_outside_tight_fence(self):
         self.set_parameters({
             'FENCE_TYPE': 2,
             'FENCE_RADIUS': 50,
@@ -525,14 +556,6 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
                                              epsilon=10, min_circle_time=8, track_angle=False)
         self.set_parameter('FENCE_ENABLE', 1)
         self.wait_message_field_values('FENCE_STATUS', {'breach_status': 1}, timeout=10)
-        self.set_parameter('Q_RTL_MODE', 2)
-        self.delay_sim_time(15, reason='give fixed-wing fence recovery time before fallback')
-        self.assert_mode_is('RTL')
-        self.wait_altitude(70, 90, relative=True, timeout=5)
-        self.wait_message_field_values('FENCE_STATUS', {'breach_status': 1}, timeout=5)
-
-        self.wait_mode('QRTL', timeout=120)
-        self.wait_disarmed(timeout=180)
 
     def FenceRTLVtolApproachRebreach(self):
         """Complete an in-progress VTOL approach whose orbit crosses the fence."""
@@ -5039,6 +5062,7 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
             self.FenceRTLMode1StalledRecovery,
             self.FenceRTLVtolApproach,
             self.FenceRTLVtolApproachStalledRecovery,
+            self.FenceRTLApproachTimerReset,
             self.FenceRTLVtolApproachRebreach,
             self.FenceRTLDisable,
             self.FenceRTLOutsideRally,
