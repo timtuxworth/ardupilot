@@ -7805,10 +7805,15 @@ return update()
         self.set_parameters(extra_parameters)  # MAV9_ only exists once the link does
         self.reboot_sitl()
         conns = []
-        for tcp_port in 6702, 6703:
-            conn = mavutil.mavlink_connection("tcp:localhost:%u" % tcp_port, source_system=7, source_component=7)
-            self.assert_receive_message("HEARTBEAT", mav=conn, timeout=30)
-            conns.append(conn)
+        try:
+            for tcp_port in 6702, 6703:
+                conn = mavutil.mavlink_connection("tcp:localhost:%u" % tcp_port, source_system=7, source_component=7)
+                conns.append(conn)
+                self.assert_receive_message("HEARTBEAT", mav=conn, timeout=30)
+        except Exception:
+            for conn in conns:
+                conn.close()
+            raise
         return conns
 
     def MAVLinkPrivateNinthLink(self):
