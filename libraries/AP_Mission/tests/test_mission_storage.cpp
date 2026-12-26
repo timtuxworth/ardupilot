@@ -68,6 +68,29 @@ TEST(MissionStorage, LegacyRecords)
     EXPECT_EQ(memcmp(record.bytes + 5, location, 10), 0);
 }
 
+// with or without extensions, no table is left for another build to find
+TEST(MissionStorage, ClearingAnUnknownFormatClearsItsTable)
+{
+    StorageAccess area {StorageManager::StorageMission};
+    AP_Mission_Storage storage {};
+    const char marker[] {'M', 'T', 'B', '1'};
+    const uint16_t offset = area.size() - 8U;
+    ASSERT_TRUE(storage.set_version(0x1234));
+    ASSERT_TRUE(area.write_block(offset, marker, sizeof(marker)));
+    AP_Mission &mission = mission_holder.mission;
+    mission.init();
+    char found[sizeof(marker)];
+    // it is left alone until it is cleared
+    ASSERT_TRUE(area.read_block(found, offset, sizeof(found)));
+    EXPECT_EQ(memcmp(found, marker, sizeof(found)), 0);
+    ASSERT_TRUE(mission.clear());
+    ASSERT_TRUE(area.read_block(found, offset, sizeof(found)));
+    EXPECT_NE(memcmp(found, marker, sizeof(found)), 0);
+    uint32_t version = 0;
+    ASSERT_TRUE(storage.read_version(version));
+    EXPECT_EQ(version, uint32_t(AP_MISSION_EEPROM_VERSION));
+}
+
 #if AP_MISSION_INDEX_ENABLED
 // the index changes on other threads, so nothing reads it without the semaphore
 TEST(MissionStorage, IndexIsReadUnderTheSemaphore)

@@ -67,6 +67,14 @@ public:
     bool read_version(uint32_t &version) const;
     bool set_version(uint32_t version);
 
+    // Clear the marker of an extension table at the end of the area. A build
+    // which does not read extensions does this too, so that another build
+    // does not find an old table later.
+    bool erase_extensions();
+
+    // an extension table ends with this many bytes, which begin with its marker
+    static constexpr uint8_t EXTENSION_TRAILER_SIZE = 8;
+
     // A mission holding a record with a 16-bit command id and a location
     // carries a different version word. A legacy reader which does not
     // recognise it clears the mission instead of skipping the item.
@@ -96,9 +104,9 @@ public:
     // their extensions are dropped if this one's needs the space
     bool store(uint16_t index, const Record &record, uint16_t count, const Extension *extension, bool &inexact, bool wide = false, bool replacing_rest = false);
     void truncate(uint16_t count);
-    bool erase_extensions() { return table.erase(); }
 
 private:
+    static_assert(EXTENSION_TRAILER_SIZE == AP_Mission_Table::TRAILER_SIZE, "extension trailer changed");
     static_assert(sizeof(Extension) == 2 * AP_Mission_Table::BLOCK_BYTES, "extension must fit two blocks");
     uint32_t size_bytes() const;
     // drop extensions, from the last item down to the one after keep, until

@@ -80,6 +80,17 @@ bool AP_Mission_Storage::set_version(uint32_t version)
     return be->write(0, &version, sizeof(version));
 }
 
+bool AP_Mission_Storage::erase_extensions()
+{
+#if AP_MISSION_EXTENSIONS_ENABLED
+    return table.erase();
+#else
+    const uint32_t marker = 0;
+    const uint32_t size = be->size();
+    return size < EXTENSION_TRAILER_SIZE || be->write(size - EXTENSION_TRAILER_SIZE, &marker, sizeof(marker));
+#endif // AP_MISSION_EXTENSIONS_ENABLED
+}
+
 bool AP_Mission_Storage::wide_marked() const
 {
     uint32_t version;

@@ -3320,7 +3320,8 @@ void AP_Mission::increment_jump_times_run(Mission_Command& cmd, jump_tracking_ar
 bool AP_Mission::reinitialise_storage()
 {
     WITH_SEMAPHORE(_rsem);
-    if (!_storage.set_version(AP_MISSION_EEPROM_VERSION)) {
+    // the extensions belong to records of the old format
+    if (!_storage.erase_extensions() || !_storage.set_version(AP_MISSION_EEPROM_VERSION)) {
         return false;
     }
     _unknown_format = false;
@@ -3329,12 +3330,6 @@ bool AP_Mission::reinitialise_storage()
 #endif
     _commands_max = _storage.capacity();
     _cmd_total.set_and_save(0);
-#if AP_MISSION_EXTENSIONS_ENABLED
-    // the entries belong to records of the old format
-    if (!_storage.erase_extensions()) {
-        return false;
-    }
-#endif  // AP_MISSION_EXTENSIONS_ENABLED
 #if AP_MISSION_INDEX_ENABLED
     _index.reset();
 #endif // AP_MISSION_INDEX_ENABLED
