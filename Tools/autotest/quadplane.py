@@ -705,6 +705,7 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
             'Q_RTL_ALT': 20,
             'RTL_RADIUS': 80,
         })
+        self.set_message_rate_hz('EXTENDED_SYS_STATE', 10)
         self.takeoff(35, 'QLOITER')
         self.set_rc(2, 1300)
         self.wait_distance_to_home(40, 50, timeout=30)
@@ -724,7 +725,7 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
         """Defer QRTL after a fixed-wing breach with the VTOL motors assisting."""
         self.set_parameters({
             'FENCE_TYPE': 2,
-            'FENCE_RADIUS': 650,
+            'FENCE_RADIUS': 1000,
             'FENCE_ACTION': 1,
             'FENCE_ENABLE': 1,
             'Q_RTL_MODE': 1,
@@ -732,17 +733,17 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
             'RTL_ALTITUDE': 80,
             'RTL_RADIUS': 500,
         })
-        self.start_flying_simple_relhome_mission([
-            (mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 80),
-            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 1200, 0, 80),
-        ])
+        self.takeoff(50, 'QHOVER', timeout=120)
+        self.set_rc(3, 1800)
+        self.change_mode('FBWA')
         min_pwm = self.get_parameter('Q_M_PWM_MIN')
         self.wait_servo_channel_value(5, min_pwm, timeout=30)
-        self.wait_distance_to_home(220, 270, timeout=60)
+        self.wait_distance_to_home(320, 380, timeout=60)
         self.run_auxfunc(82, 2)  # Force QAssist after completing the forward transition.
         self.wait_servo_channel_value(5, min_pwm, comparator=operator.gt, timeout=10)
-        self.wait_distance_to_home(150, 360)
+        self.wait_distance_to_home(300, 460)
         self.wait_altitude(35, 100, relative=True)
+        self.assert_mode_is('FBWA')
 
         self.set_parameter('FENCE_RADIUS', 100)
         self.wait_message_field_values('FENCE_STATUS', {'breach_status': 1}, timeout=10)
