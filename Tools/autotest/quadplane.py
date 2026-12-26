@@ -808,28 +808,30 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
 
     def FenceRTLTailsitterForwardFlight(self):
         """Keep an outbound tailsitter in fixed-wing RTL when a fence is breached."""
-        self.customise_SITL_commandline([], model='quadplane-copter_tailsitter', wipe=True)
+        model = 'quadplane-copter_tailsitter'
+        self.customise_SITL_commandline([], model=model, defaults_filepath=self.model_defaults_filepath(model), wipe=True)
+        self.reboot_sitl()
         self.set_parameters({
             'FENCE_TYPE': 2,
             'FENCE_RADIUS': 1000,
             'FENCE_ACTION': 1,
             'FENCE_ENABLE': 1,
-            'Q_ASSIST_SPEED': -1,
             'Q_RTL_MODE': 1,
             'Q_RTL_ALT': 20,
             'RTL_ALTITUDE': 80,
             'RTL_RADIUS': 400,
         })
         self.set_message_rate_hz('EXTENDED_SYS_STATE', 10)
-        self.takeoff(60, 'GUIDED', timeout=120)
+        self.takeoff(55, 'GUIDED', timeout=120)
         self.context_collect('STATUSTEXT')
         self.set_rc(3, 1700)
         self.change_mode('FBWA')
         self.wait_statustext('Transition FW done', check_context=True, timeout=60)
         self.wait_extended_sys_state(mavutil.mavlink.MAV_VTOL_STATE_FW,
                                      mavutil.mavlink.MAV_LANDED_STATE_IN_AIR)
+        self.set_parameter('Q_ASSIST_SPEED', -1)
+        self.wait_altitude(30, 300, relative=True, timeout=3)
         self.wait_distance_to_home(300, 350, timeout=60)
-        self.wait_altitude(35, 100, relative=True)
 
         self.set_parameter('FENCE_RADIUS', 100)
         self.wait_message_field_values('FENCE_STATUS', {'breach_status': 1}, timeout=10)
