@@ -474,6 +474,40 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
         """Recover before entering the VTOL approach when the RTL orbit exceeds the fence."""
         self.fence_rtl_before_qrtl(2, 'parameter', qrtl_mode=2, fence_radius=200, rtl_radius=300)
 
+    def FenceRTLVtolApproachStalledRecovery(self):
+        """Start the VTOL approach if fixed-wing recovery cannot get inside the fence."""
+        self.set_parameters({
+            'FENCE_TYPE': 2,
+            'FENCE_RADIUS': 50,
+            'FENCE_ACTION': 1,
+            'FENCE_ENABLE': 0,
+            'Q_RTL_MODE': 0,
+            'Q_RTL_ALT': 20,
+            'Q_FW_LND_APR_RAD': 80,
+            'RTL_ALTITUDE': 80,
+            'RTL_RADIUS': 80,
+            'ROLL_LIMIT_DEG': 45,
+            'SIM_WIND_SPD': 0,
+        })
+        self.start_flying_simple_relhome_mission([
+            (mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 80),
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 1200, 0, 80),
+        ])
+        self.wait_distance_to_home(200, 300, timeout=120)
+        self.change_mode('RTL')
+        self.wait_circling_point_with_radius(self.home_position_as_location(), 80,
+                                             epsilon=10, min_circle_time=8, track_angle=False)
+        self.set_parameter('FENCE_ENABLE', 1)
+        self.wait_message_field_values('FENCE_STATUS', {'breach_status': 1}, timeout=10)
+        self.set_parameter('Q_RTL_MODE', 2)
+        self.delay_sim_time(15, reason='give fixed-wing fence recovery time before fallback')
+        self.assert_mode_is('RTL')
+        self.wait_altitude(70, 90, relative=True, timeout=5)
+        self.wait_message_field_values('FENCE_STATUS', {'breach_status': 1}, timeout=5)
+
+        self.wait_mode('QRTL', timeout=120)
+        self.wait_disarmed(timeout=180)
+
     def FenceRTLVtolApproachRebreach(self):
         """Complete an in-progress VTOL approach whose orbit crosses the fence."""
         self.set_parameters({
@@ -4941,6 +4975,7 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
             self.TestLogDownload,
             self.FenceRTLBeforeQRTL,
             self.FenceRTLVtolApproach,
+            self.FenceRTLVtolApproachStalledRecovery,
             self.FenceRTLVtolApproachRebreach,
             self.FenceRTLDisable,
             self.FenceRTLOutsideRally,

@@ -8,6 +8,7 @@ bool ModeRTL::_enter()
     plane.rtl.done_climb = false;
 #if HAL_QUADPLANE_ENABLED
     plane.vtol_approach_s.approach_stage = Plane::VTOLApproach::Stage::RTL;
+    fence_approach_progress_ms = 0;
 
     // Quadplane specific checks
     if (plane.quadplane.available()) {
@@ -90,11 +91,26 @@ void ModeRTL::navigate()
     if (plane.quadplane.available()) {
         const bool defer_landing = defer_qrtl_for_fence();
         if (plane.quadplane.rtl_mode == QuadPlane::RTL_MODE::VTOL_APPROACH_QRTL) {
-            if (defer_landing && plane.vtol_approach_s.approach_stage == Plane::VTOLApproach::Stage::RTL) {
-                // Fly inside before starting the approach. Once descending, the
-                // approach needs to finish its orbit to reach the breakout heading.
-                plane.nav_controller->update_waypoint(plane.current_loc, plane.next_WP_loc);
-                return;
+            if (!defer_landing) {
+                fence_approach_progress_ms = 0;
+            } else if (plane.vtol_approach_s.approach_stage == Plane::VTOLApproach::Stage::RTL) {
+                const uint32_t now = AP_HAL::millis();
+                const float distance_m = plane.current_loc.get_distance(plane.next_WP_loc);
+                if (fence_approach_progress_ms == 0) {
+                    fence_approach_progress_ms = now;
+                    fence_approach_best_distance_m = distance_m;
+                }
+                // Try to fly inside first. An aircraft circling outside a tight
+                // fence can make no inward progress, so allow the normal
+                // approach after 30 seconds without getting at least 5 m closer.
+                if (now - fence_approach_progress_ms < 30000U) {
+                    if (distance_m < fence_approach_best_distance_m - 5.0f) {
+                        fence_approach_progress_ms = now;
+                        fence_approach_best_distance_m = distance_m;
+                    }
+                    plane.nav_controller->update_waypoint(plane.current_loc, plane.next_WP_loc);
+                    return;
+                }
             }
             // VTOL approach landing
             AP_Mission::Mission_Command cmd;
