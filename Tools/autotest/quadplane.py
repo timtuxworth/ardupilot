@@ -660,6 +660,68 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
             raise NotAchievedException('Low-altitude VTOL recovery was delayed')
         self.wait_disarmed(timeout=180)
 
+    def FenceRTLHoverAboveQRTLAlt(self):
+        """Keep VTOL flight when a hover inside RTL_RADIUS breaches the fence."""
+        self.set_parameters({
+            'FENCE_TYPE': 2,
+            'FENCE_RADIUS': 100,
+            'FENCE_ACTION': 1,
+            'FENCE_ENABLE': 1,
+            'Q_RTL_MODE': 1,
+            'Q_RTL_ALT': 20,
+            'RTL_RADIUS': 80,
+        })
+        self.takeoff(35, 'QLOITER')
+        self.set_rc(2, 1300)
+        self.wait_distance_to_home(40, 50, timeout=30)
+        self.set_rc(2, 1500)
+        self.wait_groundspeed(0, 1)
+        self.wait_distance_to_home(35, 70)
+        self.wait_altitude(30, 45, relative=True)
+
+        self.set_parameter('FENCE_RADIUS', 30)
+        self.wait_message_field_values('FENCE_STATUS', {'breach_status': 1}, timeout=10)
+        self.wait_mode('QRTL', timeout=5)
+        self.wait_extended_sys_state(mavutil.mavlink.MAV_VTOL_STATE_MC,
+                                     mavutil.mavlink.MAV_LANDED_STATE_IN_AIR)
+        self.wait_disarmed(timeout=120)
+
+    def FenceRTLFixedWingAssist(self):
+        """Defer QRTL after a fixed-wing breach with the VTOL motors assisting."""
+        self.set_parameters({
+            'FENCE_TYPE': 2,
+            'FENCE_RADIUS': 650,
+            'FENCE_ACTION': 1,
+            'FENCE_ENABLE': 1,
+            'Q_RTL_MODE': 1,
+            'Q_RTL_ALT': 20,
+            'RTL_ALTITUDE': 80,
+            'RTL_RADIUS': 500,
+        })
+        self.start_flying_simple_relhome_mission([
+            (mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 80),
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 1200, 0, 80),
+        ])
+        min_pwm = self.get_parameter('Q_M_PWM_MIN')
+        self.wait_servo_channel_value(5, min_pwm, timeout=30)
+        self.wait_distance_to_home(220, 270, timeout=60)
+        self.run_auxfunc(82, 2)  # Force QAssist after completing the forward transition.
+        self.wait_servo_channel_value(5, min_pwm, comparator=operator.gt, timeout=10)
+        self.wait_distance_to_home(150, 360)
+        self.wait_altitude(35, 100, relative=True)
+
+        self.set_parameter('FENCE_RADIUS', 100)
+        self.wait_message_field_values('FENCE_STATUS', {'breach_status': 1}, timeout=10)
+        self.wait_mode('RTL', timeout=5)
+        self.delay_sim_time(3, reason='allow the QRTL radius check to run during the breach')
+        self.assert_mode_is('RTL')
+        self.wait_message_field_values('FENCE_STATUS', {'breach_status': 1}, timeout=5)
+
+        self.run_auxfunc(82, 1)
+        self.set_parameter('FENCE_ENABLE', 0)
+        self.wait_mode('QRTL')
+        self.wait_disarmed(timeout=180)
+
     def FenceAutoDisableLanding(self):
         '''preserve configured fence auto-disabling when entering QLAND'''
         self.set_parameters({
@@ -4884,6 +4946,8 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
             self.FenceRTLOutsideRally,
             self.FenceRTLLandingExceptions,
             self.FenceRTLActiveVTOL,
+            self.FenceRTLHoverAboveQRTLAlt,
+            self.FenceRTLFixedWingAssist,
             self.FenceAutoDisableLanding,
             self.QRTLGradualAltDescent,
             self.QAssist,
