@@ -51,16 +51,26 @@ void AP_Mission_Storage::load_extensions(uint16_t count)
 
 // The last entries go first: that only shortens the table, so nothing is
 // moved, and an upload in item order keeps the values it stored first.
-bool AP_Mission_Storage::make_room(uint16_t index, uint8_t blocks, uint32_t records_end, uint16_t keep, bool &dropped)
+bool AP_Mission_Storage::make_room(uint16_t index, uint8_t blocks, uint32_t records_end, bool replacing_rest, bool *dropped)
 {
     while (!table.fits(index, blocks, records_end)) {
         uint16_t last;
         Record record;
-        if (!table.last_item(last) || last <= keep || !read(last, record) ||
-            record.needs_extension() || !table.truncate(last)) {
+        const bool can_drop = table.last_item(last) && read(last, record) && !record.needs_extension();
+        // no loss to report, as these items are replaced next
+        const bool replaced_next = replacing_rest && can_drop && last > index;
+        if (!replaced_next && table.has_stale()) {
+            if (!table.prune()) {
+                return false;
+            }
+            continue;
+        }
+        if (!can_drop || (!replaced_next && dropped == nullptr) || !table.truncate(last)) {
             return false;
         }
-        dropped = true;
+        if (!replaced_next) {
+            *dropped = true;
+        }
     }
     return true;
 }
@@ -82,14 +92,8 @@ bool AP_Mission_Storage::store(uint16_t index, const Record &record, uint16_t co
         return false;
     }
     uint8_t blocks = extension ? extension->required_blocks(record.id()) : 0;
-    bool room = blocks == 0;
-    if (!room) {
-        // The later items lose nothing here, they are replaced next. A
-        // single item does not take the space of the others.
-        bool replaced = false;
-        room = make_room(index, blocks, end, replacing_rest ? index : UINT16_MAX, replaced);
-    }
-    if (!room) {
+    // an extension does not take the space of the others
+    if (blocks != 0 && !make_room(index, blocks, end, replacing_rest, nullptr)) {
         if (record.needs_extension()) {
             GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Mission: no space for extension");
             return false;
@@ -98,7 +102,7 @@ bool AP_Mission_Storage::store(uint16_t index, const Record &record, uint16_t co
         extension = nullptr;
         blocks = 0;
     }
-    if (blocks == 0 && !make_room(index, 0, end, 0, inexact)) {
+    if (blocks == 0 && !make_room(index, 0, end, replacing_rest, &inexact)) {
         return false;
     }
     // An entry belongs to the record it was written for, so the record
@@ -108,7 +112,7 @@ bool AP_Mission_Storage::store(uint16_t index, const Record &record, uint16_t co
     }
     if (extension == nullptr) {
         // an unchanged record must not find the entry of its old version
-        return table.remove(index);
+        return table.discard(index, record.bytes);
     }
     return table.set(index, record.bytes, reinterpret_cast<const uint8_t *>(extension), blocks, end);
 }

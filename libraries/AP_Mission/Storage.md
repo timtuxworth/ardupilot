@@ -162,8 +162,11 @@ extensions. That happens in these cases:
   items are dropped. That only rewrites the trailer, moves no entry and
   leaves the items uploaded first exact.
 
-An item whose record is unchanged but which has no extension any more has
-its old entry removed, so it cannot find it. The first loss in each upload
+An item which is replaced leaves its old entry in place, so that the rest of
+the table does not move. If the record is unchanged but has no extension any
+more, the entry's check is changed so that it is not found. A later item
+takes over an unused entry just before its own place, and the others are
+removed in one pass when their space is needed. The first loss in each upload
 sends "Mission: some exact values were not stored". Writes from scripts and
 from vehicle code share one message until the next upload.
 

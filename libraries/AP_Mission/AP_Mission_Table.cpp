@@ -2,6 +2,7 @@
 
 #if AP_MISSION_ENABLED && AP_MISSION_EXTENSIONS_ENABLED
 
+#include <AP_Math/AP_Math.h>
 #include <AP_Math/crc.h>
 #include <string.h>
 
@@ -54,6 +55,7 @@ bool AP_Mission_Table::load(uint32_t records_end)
     _entries = 0;
     _records_end = records_end;
     _unreadable = false;
+    _stale = false;
     const uint32_t size = area_size();
     if (size < TRAILER_SIZE) {
         return true;
@@ -75,6 +77,8 @@ bool AP_Mission_Table::load(uint32_t records_end)
         return true;
     }
     _entries = entries;
+    // not known without reading every entry
+    _stale = true;
     return true;
 }
 
@@ -264,50 +268,139 @@ bool AP_Mission_Table::set(uint16_t item, const uint8_t *record, const uint8_t *
     const auto entry_at = [&](uint8_t block) {
         return make_entry(item, block, record, data);
     };
-    if (exact && count == blocks) {
-        // the same slots: replace them where they are
-        for (uint8_t block = 0; block < blocks; block++) {
-            if (!write_slot(first + block, entry_at(block))) {
-                return false;
-            }
-        }
-        return true;
-    }
-    while (count > 0) {
-        if (!remove_slot(first)) {
-            return false;
-        }
-        if (!locate(item, first, count, exact)) {
+    while (!exact) {
+        // left by an interrupted change
+        if (!remove_slot(first) || !locate(item, first, count, exact)) {
             return false;
         }
     }
-    for (uint8_t block = 0; block < blocks; block++) {
+    bool taken_over = false;
+    while (count < blocks && first > 0 && slot_is_stale(first - 1U)) {
+        first--;
+        count++;
+        taken_over = true;
+    }
+    for (uint8_t block = count; block < blocks; block++) {
         if (!insert_slot(first + block, entry_at(block))) {
             return false;
+        }
+    }
+    const uint8_t in_place = MIN(count, blocks);
+    for (uint8_t i = 0; i < in_place; i++) {
+        // The first block goes first, so that the old second block is not
+        // used with it. Slots of an earlier item stay in order if the last
+        // block goes first.
+        const uint8_t block = taken_over ? in_place - 1U - i : i;
+        if (!write_slot(first + block, entry_at(block))) {
+            return false;
+        }
+    }
+    for (uint8_t block = blocks; block < count; block++) {
+        // still valid if the blocks before it have not changed
+        _stale = true;
+        Entry entry;
+        if (!read_slot(first + block, entry)) {
+            return false;
+        }
+        if (entry.check == entry_check(record, entry.item_block, entry.payload, data, block * BLOCK_BYTES)) {
+            entry.check ^= 0xFFFF;
+            if (!write_slot(first + block, entry)) {
+                return false;
+            }
         }
     }
     return true;
 }
 
-bool AP_Mission_Table::remove(uint16_t item)
+bool AP_Mission_Table::discard(uint16_t item, const uint8_t *record)
 {
     if (!ready()) {
         return false;
     }
-    while (_entries != 0) {
-        uint16_t first;
-        uint16_t count;
-        bool exact;
-        if (!locate(item, first, count, exact)) {
+    uint16_t slot;
+    if (!lower_bound(2U * item, slot)) {
+        return false;
+    }
+    for (; slot < _entries; slot++) {
+        Entry entry;
+        if (!read_slot(slot, entry)) {
             return false;
         }
-        if (count == 0) {
+        if (entry.item() != item) {
             break;
         }
-        if (!remove_slot(first)) {
-            return false;
+        _stale = true;
+        // a second block is not used without the first
+        if (entry.block() == 0 && entry.check == entry_check(record, entry.item_block, entry.payload, nullptr, 0)) {
+            entry.check ^= 0xFFFF;
+            if (!write_slot(slot, entry)) {
+                return false;
+            }
         }
     }
+    return true;
+}
+
+bool AP_Mission_Table::read_record(uint16_t item, uint8_t *record) const
+{
+    const uint32_t offset = RECORDS_START + uint32_t(item) * RECORD_BYTES;
+    return offset + RECORD_BYTES <= area_size() && _backend->read(offset, record, RECORD_BYTES);
+}
+
+bool AP_Mission_Table::slot_is_stale(uint16_t slot) const
+{
+    Entry entry;
+    uint8_t record[RECORD_BYTES];
+    uint8_t data[MAX_BLOCKS * BLOCK_BYTES];
+    uint8_t blocks;
+    return read_slot(slot, entry) && read_record(entry.item(), record) &&
+           find(entry.item(), record, data, blocks) != Result::IO_ERROR && entry.block() >= blocks;
+}
+
+bool AP_Mission_Table::prune()
+{
+    if (!ready()) {
+        return false;
+    }
+    const uint16_t total = _entries;
+    uint16_t kept = 0;
+    uint16_t item = 0;
+    uint8_t blocks = 0;
+    uint8_t record[RECORD_BYTES];
+    uint8_t data[MAX_BLOCKS * BLOCK_BYTES] {};
+    for (uint16_t slot = 0; slot < total; slot++) {
+        Entry entry;
+        if (!read_slot(slot, entry)) {
+            return false;
+        }
+        if (slot == 0 || entry.item() != item) {
+            item = entry.item();
+            blocks = 0;
+            if (!read_record(item, record)) {
+                return false;
+            }
+        }
+        if (blocks == MAX_BLOCKS || entry.block() != blocks ||
+            entry.check != entry_check(record, entry.item_block, entry.payload, data, blocks * BLOCK_BYTES)) {
+            continue;
+        }
+        memcpy(data + blocks * BLOCK_BYTES, entry.payload, BLOCK_BYTES);
+        blocks++;
+        if (kept != slot) {
+            // the slots from here are out of order until the last is moved
+            if (_entries == total && !write_count(kept)) {
+                return false;
+            }
+            if (!write_slot(kept, entry)) {
+                return false;
+            }
+        }
+        kept++;
+    }
+    if (kept != _entries && !write_count(kept)) {
+        return false;
+    }
+    _stale = false;
     return true;
 }
 
@@ -316,6 +409,7 @@ bool AP_Mission_Table::erase()
     if (!write_count(0)) {
         return false;
     }
+    _stale = false;
     _unreadable = false;
     return true;
 }

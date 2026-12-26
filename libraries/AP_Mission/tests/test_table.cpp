@@ -59,7 +59,24 @@ public:
 };
 
 constexpr uint32_t SIZE = 1000;
-constexpr uint32_t RECORDS_END = 4 + 15 * 20;
+constexpr uint32_t RECORDS_END = 4 + 15 * 26;
+
+// stores the record of an item before its entry, as the mission storage does
+class Table : public AP_Mission_Table {
+public:
+    explicit Table(MemBackend &_mem) : AP_Mission_Table(_mem), mem(_mem) {}
+    bool set(uint16_t item, const uint8_t *record, const uint8_t *data, uint8_t blocks, uint32_t records_end) {
+        if (fits(item, blocks, records_end)) {
+            memcpy(&mem.bytes[4 + item * 15], record, 15);
+        }
+        return AP_Mission_Table::set(item, record, data, blocks, records_end);
+    }
+    bool remove(uint16_t item) {
+        return discard(item, &mem.bytes[4 + item * 15]);
+    }
+private:
+    MemBackend &mem;
+};
 
 struct Value {
     uint8_t record[15];
@@ -100,7 +117,7 @@ bool absent(const AP_Mission_Table &t, uint16_t item, const Value &v)
 TEST(MissionTable, EmptyWritesNothing)
 {
     MemBackend backend(SIZE);
-    AP_Mission_Table t(backend);
+    Table t(backend);
     t.load(RECORDS_END);
     EXPECT_EQ(t.entries(), 0U);
     EXPECT_EQ(t.reserved_bytes(), 0U);
@@ -116,7 +133,7 @@ TEST(MissionTable, EmptyWritesNothing)
 TEST(MissionTable, SetFindAcrossReload)
 {
     MemBackend backend(SIZE);
-    AP_Mission_Table t(backend);
+    Table t(backend);
     t.load(RECORDS_END);
     const Value one = make_value(10, 1);
     const Value two = make_value(20, 2);
@@ -125,7 +142,7 @@ TEST(MissionTable, SetFindAcrossReload)
     EXPECT_EQ(t.entries(), 3U);
     EXPECT_EQ(t.reserved_bytes(), 8U + 3U * 12U);
 
-    AP_Mission_Table again(backend);
+    Table again(backend);
     again.load(RECORDS_END);
     EXPECT_EQ(again.entries(), 3U);
     EXPECT_TRUE(matches(again, 5, one));
@@ -136,7 +153,7 @@ TEST(MissionTable, SetFindAcrossReload)
 TEST(MissionTable, RecordChangeHidesEntry)
 {
     MemBackend backend(SIZE);
-    AP_Mission_Table t(backend);
+    Table t(backend);
     t.load(RECORDS_END);
     Value v = make_value(7, 2);
     ASSERT_TRUE(t.set(9, v.record, v.data, 2, RECORDS_END));
@@ -151,7 +168,7 @@ TEST(MissionTable, RecordChangeHidesEntry)
 TEST(MissionTable, DamagedSecondBlockIsNotUsed)
 {
     MemBackend backend(SIZE);
-    AP_Mission_Table t(backend);
+    Table t(backend);
     t.load(RECORDS_END);
     const Value v = make_value(7, 2);
     ASSERT_TRUE(t.set(9, v.record, v.data, 2, RECORDS_END));
@@ -167,7 +184,7 @@ TEST(MissionTable, DamagedSecondBlockIsNotUsed)
 TEST(MissionTable, ReplaceChangesBlockCount)
 {
     MemBackend backend(SIZE);
-    AP_Mission_Table t(backend);
+    Table t(backend);
     t.load(RECORDS_END);
     const Value a = make_value(1, 1);
     const Value b = make_value(2, 1);
@@ -178,6 +195,8 @@ TEST(MissionTable, ReplaceChangesBlockCount)
     EXPECT_EQ(t.entries(), 4U);
     const Value c1 = make_value(4, 1);
     ASSERT_TRUE(t.set(5, c1.record, c1.data, 1, RECORDS_END));
+    EXPECT_TRUE(t.has_stale());
+    ASSERT_TRUE(t.prune());
     EXPECT_EQ(t.entries(), 3U);
     EXPECT_TRUE(matches(t, 5, c1));
     EXPECT_TRUE(matches(t, 2, a));
@@ -187,13 +206,17 @@ TEST(MissionTable, ReplaceChangesBlockCount)
     EXPECT_TRUE(matches(t, 5, c));
     EXPECT_TRUE(matches(t, 8, b));
     ASSERT_TRUE(t.remove(5));
-    EXPECT_EQ(t.entries(), 2U);
     EXPECT_TRUE(absent(t, 5, c));
+    ASSERT_TRUE(t.prune());
+    EXPECT_EQ(t.entries(), 2U);
+    EXPECT_TRUE(matches(t, 2, a));
+    EXPECT_TRUE(matches(t, 8, b));
     ASSERT_TRUE(t.remove(2));
     ASSERT_TRUE(t.remove(8));
+    ASSERT_TRUE(t.prune());
     EXPECT_EQ(t.entries(), 0U);
     // an empty table leaves no trailer behind
-    AP_Mission_Table again(backend);
+    Table again(backend);
     again.load(RECORDS_END);
     EXPECT_EQ(again.entries(), 0U);
 }
@@ -228,7 +251,10 @@ TEST(MissionTable, TaggedAltitudeEntryIsIgnored)
         AP_Mission_Table::pack_entry(entry_at(slot++), 3, 0, v.record, v.data);
         AP_Mission_Table::pack_trailer(&backend.bytes[SIZE - 8], slot);
 
-        AP_Mission_Table table(backend);
+        for (uint16_t item : {1, 2, 3}) {
+            memcpy(&backend.bytes[4 + item * 15], v.record, 15);
+        }
+        Table table(backend);
         table.load(RECORDS_END);
         ASSERT_EQ(table.entries(), 3 + n);
         uint8_t data[16] {};
@@ -240,10 +266,12 @@ TEST(MissionTable, TaggedAltitudeEntryIsIgnored)
         table.find(2, v.record, data, blocks);
         EXPECT_EQ(blocks, n);
         EXPECT_EQ(memcmp(data, v.data, n * 8U), 0);
-        // replacing the item takes the entry away
+        // it goes with the others which are not used
         ASSERT_TRUE(table.set(2, v.record, v.data, 1, RECORDS_END));
+        ASSERT_TRUE(table.prune());
         EXPECT_EQ(table.entries(), 3U);
         ASSERT_TRUE(table.remove(2));
+        ASSERT_TRUE(table.prune());
         EXPECT_EQ(table.entries(), 2U);
         EXPECT_EQ(table.find(3, v.record, data, blocks), AP_Mission_Table::Result::FOUND);
         ASSERT_TRUE(table.erase());
@@ -253,7 +281,7 @@ TEST(MissionTable, TaggedAltitudeEntryIsIgnored)
 TEST(MissionTable, Truncate)
 {
     MemBackend backend(SIZE);
-    AP_Mission_Table t(backend);
+    Table t(backend);
     t.load(RECORDS_END);
     for (uint16_t item = 1; item <= 6; item++) {
         const Value v = make_value(item, 1 + (item & 1));
@@ -271,41 +299,43 @@ TEST(MissionTable, Truncate)
 
 TEST(MissionTable, CapacityLimit)
 {
+    // room for 20 entries and a few bytes
+    constexpr uint32_t END = SIZE - 8 - 20 * 12 - 7;
     MemBackend backend(SIZE);
-    AP_Mission_Table t(backend);
-    t.load(RECORDS_END);
+    Table t(backend);
+    t.load(END);
     uint16_t item = 1;
     // fill all the room between the records and the end
-    while (t.fits(item, 1, RECORDS_END)) {
+    while (t.fits(item, 1, END)) {
         const Value v = make_value(item, 1);
-        ASSERT_TRUE(t.set(item, v.record, v.data, 1, RECORDS_END));
+        ASSERT_TRUE(t.set(item, v.record, v.data, 1, END));
         item++;
     }
-    EXPECT_EQ(t.entries(), (SIZE - RECORDS_END - 8) / 12);
-    EXPECT_LE(RECORDS_END + t.reserved_bytes(), SIZE);
+    EXPECT_EQ(t.entries(), (SIZE - END - 8) / 12);
+    EXPECT_LE(END + t.reserved_bytes(), SIZE);
     const Value v = make_value(99, 1);
-    EXPECT_FALSE(t.set(item, v.record, v.data, 1, RECORDS_END));
+    EXPECT_FALSE(t.set(item, v.record, v.data, 1, END));
     EXPECT_EQ(t.entries(), item - 1U);
     // a replacement which does not grow the table still fits
-    EXPECT_TRUE(t.fits(1, 1, RECORDS_END));
+    EXPECT_TRUE(t.fits(1, 1, END));
     // a trailer which claims room the records use is ignored
-    AP_Mission_Table again(backend);
-    again.load(RECORDS_END + 15);
+    Table again(backend);
+    again.load(END + 15);
     EXPECT_EQ(again.entries(), 0U);
-    again.load(RECORDS_END);
+    again.load(END);
     EXPECT_EQ(again.entries(), t.entries());
 }
 
 TEST(MissionTable, BadTrailerIsIgnored)
 {
     MemBackend backend(SIZE);
-    AP_Mission_Table t(backend);
+    Table t(backend);
     t.load(RECORDS_END);
     const Value v = make_value(1, 1);
     ASSERT_TRUE(t.set(4, v.record, v.data, 1, RECORDS_END));
     for (uint32_t i = 0; i < 8; i++) {
         backend.bytes[SIZE - 8 + i] ^= 0x01;
-        AP_Mission_Table again(backend);
+        Table again(backend);
         again.load(RECORDS_END);
         EXPECT_EQ(again.entries(), 0U) << "trailer byte " << i;
         backend.bytes[SIZE - 8 + i] ^= 0x01;
@@ -315,7 +345,7 @@ TEST(MissionTable, BadTrailerIsIgnored)
 TEST(MissionTable, ReadErrorIsReported)
 {
     MemBackend backend(SIZE);
-    AP_Mission_Table t(backend);
+    Table t(backend);
     t.load(RECORDS_END);
     const Value v = make_value(1, 1);
     ASSERT_TRUE(t.set(4, v.record, v.data, 1, RECORDS_END));
@@ -335,7 +365,7 @@ TEST(MissionTable, InterruptedChanges)
     std::mt19937 rng(7);
     for (int round = 0; round < 40; round++) {
         MemBackend backend(SIZE);
-        AP_Mission_Table build(backend);
+        Table build(backend);
         build.load(RECORDS_END);
         std::map<uint16_t, Value> model;
         const int count = 1 + rng() % 6;
@@ -351,11 +381,11 @@ TEST(MissionTable, InterruptedChanges)
         const std::vector<uint8_t> before = backend.bytes;
 
         // how many writes does a clean run take
-        auto run = [&](AP_Mission_Table &t) {
+        auto run = [&](Table &t) {
             return removing ? t.remove(item) : t.set(item, next.record, next.data, next.blocks, RECORDS_END);
         };
         {
-            AP_Mission_Table clean(backend);
+            Table clean(backend);
             clean.load(RECORDS_END);
             backend.arm(0, 0);
             ASSERT_TRUE(run(clean));
@@ -366,13 +396,13 @@ TEST(MissionTable, InterruptedChanges)
         for (int mode = 0; mode < 2; mode++) {
             for (uint32_t k = 1; k <= total_writes; k++) {
                 backend.bytes = before;
-                AP_Mission_Table t(backend);
+                Table t(backend);
                 t.load(RECORDS_END);
                 backend.arm(0, mode == 0 ? k : 0, mode == 1 ? k : 0);
                 EXPECT_FALSE(run(t)) << "write " << k;
                 backend.arm(0, 0);
 
-                AP_Mission_Table reloaded(backend);
+                Table reloaded(backend);
                 reloaded.load(RECORDS_END);
                 for (const auto &entry : model) {
                     if (entry.first == item) {
@@ -401,7 +431,7 @@ TEST(MissionTable, RandomOperationsMatchModel)
 {
     std::mt19937 rng(11);
     MemBackend backend(SIZE);
-    AP_Mission_Table t(backend);
+    Table t(backend);
     t.load(RECORDS_END);
     std::map<uint16_t, Value> model;
     for (int step = 0; step < 3000; step++) {
@@ -423,20 +453,102 @@ TEST(MissionTable, RandomOperationsMatchModel)
             ASSERT_TRUE(t.truncate(keep));
             model.erase(model.lower_bound(keep), model.end());
         }
+        if (step % 7 == 0) {
+            ASSERT_TRUE(t.prune());
+            uint32_t blocks = 0;
+            for (const auto &entry : model) {
+                blocks += entry.second.blocks;
+            }
+            ASSERT_EQ(t.entries(), blocks) << "step " << step;
+        }
         if (step % 50 == 0) {
-            AP_Mission_Table again(backend);
+            Table again(backend);
             again.load(RECORDS_END);
             ASSERT_EQ(again.entries(), t.entries());
         }
-        uint32_t blocks = 0;
         for (const auto &entry : model) {
-            blocks += entry.second.blocks;
             ASSERT_TRUE(matches(t, entry.first, entry.second)) << "step " << step << " item " << entry.first;
         }
-        ASSERT_EQ(t.entries(), blocks) << "step " << step;
     }
 }
 
+// Replacing an item does not move the entries of the others
+TEST(MissionTable, ReplacingItemsInOrderMovesLittle)
+{
+    MemBackend backend(SIZE);
+    Table t(backend);
+    t.load(RECORDS_END);
+    const auto fill = [&]() {
+        ASSERT_TRUE(t.erase());
+        for (uint16_t item = 1; item <= 24; item++) {
+            const Value v = make_value(item, 1 + (item & 1));
+            ASSERT_TRUE(t.set(item, v.record, v.data, v.blocks, RECORDS_END));
+        }
+        backend.writes = 0;
+    };
+
+    // by items without an entry, with the same records
+    fill();
+    for (uint16_t item = 1; item <= 24; item++) {
+        ASSERT_TRUE(t.remove(item));
+        EXPECT_TRUE(absent(t, item, make_value(item, 1 + (item & 1))));
+    }
+    EXPECT_EQ(backend.writes, 24U);
+    ASSERT_TRUE(t.prune());
+    EXPECT_EQ(backend.writes, 25U);
+    EXPECT_EQ(t.entries(), 0U);
+
+    // by the same items, each one place later
+    fill();
+    ASSERT_TRUE(t.truncate(24));
+    const Value first = make_value(100, 1);
+    memcpy(&backend.bytes[4 + 15], first.record, 15);
+    ASSERT_TRUE(t.remove(1));
+    backend.writes = 0;
+    for (uint16_t item = 2; item <= 24; item++) {
+        const Value v = make_value(item - 1, 1 + ((item - 1) & 1));
+        ASSERT_TRUE(t.set(item, v.record, v.data, v.blocks, RECORDS_END));
+    }
+    EXPECT_LE(backend.writes, 3U * 23U);
+    for (uint16_t item = 2; item <= 24; item++) {
+        EXPECT_TRUE(matches(t, item, make_value(item - 1, 1 + ((item - 1) & 1))));
+    }
+}
+
+// A failed or torn write while pruning never gives a wrong value
+TEST(MissionTable, InterruptedPrune)
+{
+    for (bool torn : {false, true}) {
+        for (uint32_t k = 1; k < 40; k++) {
+            MemBackend backend(SIZE);
+            Table t(backend);
+            t.load(RECORDS_END);
+            for (uint16_t item = 1; item <= 12; item++) {
+                const Value v = make_value(item, 1 + (item & 1));
+                ASSERT_TRUE(t.set(item, v.record, v.data, v.blocks, RECORDS_END));
+            }
+            for (uint16_t item : {3, 4, 8}) {
+                ASSERT_TRUE(t.remove(item));
+            }
+            backend.arm(0, torn ? 0 : k, torn ? k : 0);
+            const bool done = t.prune();
+            EXPECT_EQ(done, backend.writes < k);
+            backend.arm(0, 0);
+            Table again(backend);
+            again.load(RECORDS_END);
+            for (uint16_t item = 1; item <= 12; item++) {
+                const Value v = make_value(item, 1 + (item & 1));
+                const bool removed = item == 3 || item == 4 || item == 8;
+                uint8_t data[16];
+                uint8_t blocks;
+                again.find(item, v.record, data, blocks);
+                EXPECT_EQ(memcmp(data, v.data, blocks * 8U), 0);
+                EXPECT_TRUE(!removed || blocks == 0);
+                EXPECT_TRUE(!done || removed || blocks == v.blocks) << "item " << item;
+            }
+        }
+    }
+}
 
 // Replace an item's entries with a same-base value while a write fails or
 // tears at every position. What a reader then gets is the old value, the
@@ -459,7 +571,7 @@ TEST(MissionTable, SameBaseReplacementNeverMixes)
         for (bool torn : {false, true}) {
             for (uint32_t position = 1; position < 40; position++) {
                 MemBackend backend(SIZE);
-                AP_Mission_Table t(backend);
+                Table t(backend);
                 t.load(RECORDS_END);
                 ASSERT_TRUE(t.set(2, other.record, other.data, 2, RECORDS_END));
                 ASSERT_TRUE(t.set(4, base.record, base.data, c.old_blocks, RECORDS_END));
@@ -468,7 +580,7 @@ TEST(MissionTable, SameBaseReplacementNeverMixes)
                 const bool done = t.set(4, next.record, next.data, c.new_blocks, RECORDS_END);
                 backend.arm(0, 0);
 
-                AP_Mission_Table again(backend);
+                Table again(backend);
                 again.load(RECORDS_END);
                 uint8_t data[16] {};
                 uint8_t blocks = 0;
@@ -500,7 +612,7 @@ TEST(MissionTable, SameBaseReplacementNeverMixes)
 TEST(MissionTable, SecondBlockFailureIsNotAMixture)
 {
     MemBackend backend(SIZE);
-    AP_Mission_Table t(backend);
+    Table t(backend);
     t.load(RECORDS_END);
     const Value before = make_value(3, 2);
     Value after = before;
@@ -509,7 +621,7 @@ TEST(MissionTable, SecondBlockFailureIsNotAMixture)
     ASSERT_TRUE(t.set(1, before.record, before.data, 2, RECORDS_END));
     backend.arm(0, 2);
     EXPECT_FALSE(t.set(1, after.record, after.data, 2, RECORDS_END));
-    AP_Mission_Table again(backend);
+    Table again(backend);
     again.load(RECORDS_END);
     uint8_t data[16] {};
     uint8_t blocks;
@@ -520,21 +632,21 @@ TEST(MissionTable, SecondBlockFailureIsNotAMixture)
 TEST(MissionTable, EraseDropsEntriesThatWereNeverLoaded)
 {
     MemBackend backend(SIZE);
-    AP_Mission_Table t(backend);
+    Table t(backend);
     t.load(RECORDS_END);
     const Value one = make_value(1, 2);
     ASSERT_TRUE(t.set(1, one.record, one.data, 2, RECORDS_END));
 
     // a table that was not loaded does not know the entries are there
-    AP_Mission_Table fresh(backend);
+    Table fresh(backend);
     fresh.use(backend);
     ASSERT_TRUE(fresh.truncate(0));
-    AP_Mission_Table kept(backend);
+    Table kept(backend);
     kept.load(RECORDS_END);
     EXPECT_TRUE(matches(kept, 1, one));
 
     ASSERT_TRUE(fresh.erase());
-    AP_Mission_Table after(backend);
+    Table after(backend);
     after.load(RECORDS_END);
     EXPECT_EQ(after.entries(), 0U);
     EXPECT_TRUE(absent(after, 1, one));
@@ -543,7 +655,7 @@ TEST(MissionTable, EraseDropsEntriesThatWereNeverLoaded)
 TEST(MissionTable, UnreadableTrailerIsNotEmpty)
 {
     MemBackend backend(SIZE);
-    AP_Mission_Table t(backend);
+    Table t(backend);
     t.load(RECORDS_END);
     const Value one = make_value(1, 2);
     const Value two = make_value(2, 1);
@@ -552,7 +664,7 @@ TEST(MissionTable, UnreadableTrailerIsNotEmpty)
 
     // persistent failure: nothing is changed and reads report the error
     backend.fail_all_reads = true;
-    AP_Mission_Table failed(backend);
+    Table failed(backend);
     EXPECT_FALSE(failed.load(RECORDS_END));
     EXPECT_TRUE(failed.unreadable());
     uint8_t data[16];
@@ -568,12 +680,12 @@ TEST(MissionTable, UnreadableTrailerIsNotEmpty)
 
     // transient failure: the next change retries the load first
     backend.fail_all_reads = false;
-    AP_Mission_Table transient(backend);
+    Table transient(backend);
     backend.arm(1, 0);
     EXPECT_FALSE(transient.load(RECORDS_END));
     ASSERT_TRUE(transient.set(2, two.record, two.data, 1, RECORDS_END));
     EXPECT_FALSE(transient.unreadable());
-    AP_Mission_Table reboot(backend);
+    Table reboot(backend);
     reboot.load(RECORDS_END);
     EXPECT_EQ(reboot.entries(), 3U);
     EXPECT_EQ(reboot.find(1, one.record, data, blocks), AP_Mission_Table::Result::FOUND);

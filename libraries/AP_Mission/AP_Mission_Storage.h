@@ -109,9 +109,10 @@ private:
     static_assert(EXTENSION_TRAILER_SIZE == AP_Mission_Table::TRAILER_SIZE, "extension trailer changed");
     static_assert(sizeof(Extension) == 2 * AP_Mission_Table::BLOCK_BYTES, "extension must fit two blocks");
     uint32_t size_bytes() const;
-    // drop extensions, from the last item down to the one after keep, until
-    // the item at index can have this many blocks
-    bool make_room(uint16_t index, uint8_t blocks, uint32_t records_end, uint16_t keep, bool &dropped);
+    // free space until the item at index can have this many blocks. The
+    // extensions of items which are not replaced next are only dropped if
+    // dropped is given, which is then set
+    bool make_room(uint16_t index, uint8_t blocks, uint32_t records_end, bool replacing_rest, bool *dropped);
     bool tail_write(uint32_t distance, const void *data, uint32_t len);
 #endif
 

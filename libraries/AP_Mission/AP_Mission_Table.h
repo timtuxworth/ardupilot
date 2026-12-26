@@ -31,6 +31,11 @@
   until the table is next rewritten, but no item ever reads a wrong value.
   An interrupted change can leave a duplicate, which lookup tolerates by
   using the first entry whose check passes.
+
+  An entry whose check fails is stale. It keeps its place in the order, so
+  that replacing an item does not move the rest of the table. A later item
+  takes over a stale slot just before its own place, and prune() removes
+  the others when their space is needed.
  */
 
 #include "AP_Mission_config.h"
@@ -48,6 +53,7 @@ public:
     static constexpr uint8_t BLOCK_BYTES = 8;
     static constexpr uint8_t MAX_BLOCKS = 2;
     static constexpr uint8_t RECORD_BYTES = 15;
+    static constexpr uint8_t RECORDS_START = 4;
     static constexpr uint16_t MAX_ITEM = 0x7FFF;
 
     enum class Result : uint8_t {
@@ -66,6 +72,7 @@ public:
     void use(AP_Mission_Backend &backend) {
         _backend = &backend;
         _entries = 0;
+        _stale = false;
         _unreadable = false;
     }
 
@@ -101,12 +108,19 @@ public:
     // the last item with an entry. False if there is none or it cannot be read
     bool last_item(uint16_t &item) const;
 
-    // set the entry for an item, replacing any it has. record is the
-    // record as it is now stored. Nothing is changed if it does not fit
+    // set the entry for an item, replacing any it has. record must already
+    // be stored, as the records tell which entries are stale. Nothing is
+    // changed if it does not fit
     bool set(uint16_t item, const uint8_t *record, const uint8_t *data, uint8_t blocks, uint32_t records_end);
 
-    // remove the entry of an item, if it has one
-    bool remove(uint16_t item);
+    // make any entry of an item stale. record is the item's current record
+    bool discard(uint16_t item, const uint8_t *record);
+
+    // true if there may be stale entries
+    bool has_stale() const { return _stale; }
+
+    // remove the stale entries, in one pass over the table
+    bool prune();
 
     // remove the entries of every item from count upwards
     bool truncate(uint16_t count);
@@ -124,6 +138,7 @@ private:
     uint16_t _entries;
     uint32_t _records_end;
     bool _unreadable;
+    bool _stale;
 
     struct PACKED Entry {
         uint16_t item_block;
@@ -152,6 +167,10 @@ private:
     // data holds the item's blocks; the entry is block number block
     static Entry make_entry(uint16_t item, uint8_t block, const uint8_t *record, const uint8_t *data);
 
+    // the record of an item. False if it is outside the area or not readable
+    bool read_record(uint16_t item, uint8_t *record) const;
+    // true if the entry in a slot is known to be unused
+    bool slot_is_stale(uint16_t slot) const;
 
     // first slot whose key is not below key
     bool lower_bound(uint16_t key, uint16_t &slot) const;
