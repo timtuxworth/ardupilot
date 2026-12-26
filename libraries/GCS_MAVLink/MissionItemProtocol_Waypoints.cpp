@@ -114,7 +114,9 @@ MAV_MISSION_RESULT MissionItemProtocol_Waypoints::replace_item(const mavlink_mis
             return MAV_MISSION_ERROR;
         }
     }
-    if (!mission.replace_cmd(cmd.index, cmd)) {
+    // true if this upload replaces every later item as well
+    const bool replacing_rest = request_last + 1U >= item_count();
+    if (!mission.replace_cmd(cmd.index, cmd, replacing_rest)) {
         return MAV_MISSION_ERROR;
     }
     return MAV_MISSION_ACCEPTED;
@@ -129,7 +131,6 @@ void MissionItemProtocol_Waypoints::truncate(const mavlink_mission_count_t &pack
 {
     // new mission arriving, truncate mission to be the same length
     mission.truncate(packet.count);
-    mission.forget_extensions();
 }
 
 #endif  // HAL_GCS_ENABLED && AP_MISSION_ENABLED

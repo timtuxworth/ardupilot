@@ -493,16 +493,6 @@ void AP_Mission::truncate(uint16_t index)
     }
 }
 
-// A full upload rewrites every item. The entries of the mission it
-// replaces would take table space until their items are reached.
-void AP_Mission::forget_extensions()
-{
-#if AP_MISSION_EXTENSIONS_ENABLED
-    WITH_SEMAPHORE(_rsem);
-    _storage.truncate(0);
-#endif  // AP_MISSION_EXTENSIONS_ENABLED
-}
-
 void AP_Mission::update_wide_marker()
 {
 #if AP_MISSION_EXTENSIONS_ENABLED
@@ -748,7 +738,7 @@ bool AP_Mission::add_cmd(Mission_Command& cmd)
 /// replace_cmd - replaces the command at position 'index' in the command list with the provided cmd
 ///     replacing the current active command will have no effect until the command is restarted
 ///     returns true if successfully replaced, false on failure
-bool AP_Mission::replace_cmd(uint16_t index, const Mission_Command& cmd)
+bool AP_Mission::replace_cmd(uint16_t index, const Mission_Command& cmd, bool replacing_rest)
 {
     // sanity check index
     if (index >= (unsigned)_cmd_total) {
@@ -761,7 +751,7 @@ bool AP_Mission::replace_cmd(uint16_t index, const Mission_Command& cmd)
     }
 
     // attempt to write the command to storage
-    return write_cmd_to_storage(index, cmd);
+    return write_cmd_to_storage(index, cmd, replacing_rest);
 }
 
 /// is_nav_cmd - returns true if the command's id is a "navigation" command, false if "do" or "conditional" command
@@ -1319,7 +1309,7 @@ private:
 /// write_cmd_to_storage - write a command to storage
 ///     index is used to calculate the storage location
 ///     true is returned if successful
-bool AP_Mission::write_cmd_to_storage(uint16_t index, const Mission_Command& cmd)
+bool AP_Mission::write_cmd_to_storage(uint16_t index, const Mission_Command& cmd, bool replacing_rest)
 {
     WITH_SEMAPHORE(_rsem);
 
@@ -1349,7 +1339,7 @@ bool AP_Mission::write_cmd_to_storage(uint16_t index, const Mission_Command& cmd
     if (wide_location) {
         extension = cmd.p1 != 0 ? &wide_param : nullptr;
     }
-    const bool stored = _storage.store(index, record, _cmd_total.get(), extension, cmd.wire_altitude_bits(), wide_location);
+    const bool stored = _storage.store(index, record, _cmd_total.get(), extension, cmd.wire_altitude_bits(), wide_location, replacing_rest);
 #else
     const bool stored = !wide_location && _storage.write(index, record);
 #endif

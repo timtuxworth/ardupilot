@@ -678,9 +678,6 @@ public:
     /// truncate - truncate any mission items beyond given index
     void truncate(uint16_t index);
 
-    /// forget_extensions - drop the stored exact parameters of every item
-    void forget_extensions();
-
     /// update - ensures the command queues are loaded with the next command and calls main programs command_init and command_verify functions to progress the mission
     ///     should be called at 10hz or higher
     void update();
@@ -697,7 +694,9 @@ public:
     /// replace_cmd - replaces the command at position 'index' in the command list with the provided cmd
     ///     replacing the current active command will have no effect until the command is restarted
     ///     returns true if successfully replaced, false on failure
-    bool replace_cmd(uint16_t index, const Mission_Command& cmd);
+    ///     replacing_rest is true if every later command is about to be replaced as well, so the
+    ///     exact parameters stored for them can be dropped if their space is needed
+    bool replace_cmd(uint16_t index, const Mission_Command& cmd, bool replacing_rest = false);
 
     /// is_nav_cmd - returns true if the command's id is a "navigation" command, false if "do" or "conditional" command
     static bool is_nav_cmd(const Mission_Command& cmd);
@@ -1015,7 +1014,7 @@ private:
     /// write_cmd_to_storage - write a command to storage
     ///     cmd.index is used to calculate the storage location
     ///     true is returned if successful
-    bool write_cmd_to_storage(uint16_t index, const Mission_Command& cmd);
+    bool write_cmd_to_storage(uint16_t index, const Mission_Command& cmd, bool replacing_rest = false);
 
     /// complete - mission is marked complete and clean-up performed including calling the mission_complete_fn
     void complete();

@@ -106,6 +106,70 @@ TEST(MissionStorage, NoMarkerWhenTheExtensionDoesNotFit)
     EXPECT_FALSE(storage.wide_marked());
 }
 
+static Record waypoint_record(uint16_t p1)
+{
+    Record record {};
+    record.pack(MAV_CMD_NAV_WAYPOINT, p1, location);
+    return record;
+}
+
+static bool has_extension(const AP_Mission_Storage &storage, uint16_t index, uint16_t p1)
+{
+    Extension extension;
+    bool found = false;
+    uint32_t altitude_bits;
+    EXPECT_TRUE(storage.read_extension(index, waypoint_record(p1), extension, found, altitude_bits));
+    return found;
+}
+
+TEST(MissionStorage, SpaceOfLaterItemsIsOnlyTakenWhenTheyAreReplaced)
+{
+    AP_Mission_Storage storage {};
+    ASSERT_TRUE(storage.set_version(AP_MISSION_EEPROM_VERSION));
+    ASSERT_TRUE(storage.erase_extensions());
+    const Extension extension {1.5f, 2, 3, 4};
+    // fill the table from the last item backwards, until nothing more fits
+    const uint16_t count = storage.capacity() / 2;
+    for (uint16_t i = 1; i < count; i++) {
+        ASSERT_TRUE(storage.store(i, waypoint_record(7), count, nullptr, 0));
+    }
+    uint16_t first = count - 1U;
+    while (first > 1 && storage.store(first, waypoint_record(7), count, &extension, 0)) {
+        first--;
+    }
+    ASSERT_GT(first, 1);
+    ASSERT_TRUE(has_extension(storage, first + 1U, 7));
+    ASSERT_TRUE(has_extension(storage, count - 1U, 7));
+
+    // a single item does not take the space of the others
+    EXPECT_FALSE(storage.store(1, waypoint_record(7), count, &extension, 0));
+    EXPECT_TRUE(has_extension(storage, first + 1U, 7));
+    EXPECT_TRUE(has_extension(storage, count - 1U, 7));
+
+    // an item which needs no space leaves them alone
+    EXPECT_TRUE(storage.store(1, waypoint_record(7), count, nullptr, 0, false, true));
+    EXPECT_TRUE(has_extension(storage, first + 1U, 7));
+    EXPECT_TRUE(has_extension(storage, count - 1U, 7));
+
+    // an item of a whole new mission can take it
+    EXPECT_TRUE(storage.store(1, waypoint_record(7), count, &extension, 0, false, true));
+    EXPECT_TRUE(has_extension(storage, 1, 7));
+    EXPECT_FALSE(has_extension(storage, count - 1U, 7));
+    ASSERT_TRUE(storage.erase_extensions());
+}
+
+TEST(MissionStorage, SameRecordWithoutItsExtension)
+{
+    AP_Mission_Storage storage {};
+    ASSERT_TRUE(storage.set_version(AP_MISSION_EEPROM_VERSION));
+    ASSERT_TRUE(storage.erase_extensions());
+    const Extension extension {1.5f, 2, 3, 4};
+    ASSERT_TRUE(storage.store(1, waypoint_record(7), 1, &extension, 0));
+    ASSERT_TRUE(has_extension(storage, 1, 7));
+    ASSERT_TRUE(storage.store(1, waypoint_record(7), 2, nullptr, 0, false, true));
+    EXPECT_FALSE(has_extension(storage, 1, 7));
+}
+
 TEST(MissionStorage, NoWideRecordWithoutMarker)
 {
     AP_Mission_Storage storage {};

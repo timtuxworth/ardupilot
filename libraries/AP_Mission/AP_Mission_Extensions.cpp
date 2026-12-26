@@ -49,7 +49,7 @@ void AP_Mission_Storage::load_extensions(uint16_t count)
     table.load(4U + count * sizeof(Record));
 }
 
-bool AP_Mission_Storage::store(uint16_t index, const Record &record, uint16_t count, const Extension *extension, uint32_t altitude_bits, bool wide)
+bool AP_Mission_Storage::store(uint16_t index, const Record &record, uint16_t count, const Extension *extension, uint32_t altitude_bits, bool wide, bool replacing_rest)
 {
     if (extension != nullptr && !extension->valid(record.id())) {
         return false;
@@ -69,7 +69,9 @@ bool AP_Mission_Storage::store(uint16_t index, const Record &record, uint16_t co
         return write_record();
     }
     const uint8_t blocks = extension ? extension->required_blocks(record.id()) : 0;
-    if (!table.fits(index, blocks + unsigned(altitude_bits != 0), end)) {
+    const uint8_t slots = blocks + unsigned(altitude_bits != 0);
+    if (!table.fits(index, slots, end) &&
+        !(replacing_rest && table.truncate(index + 1U) && table.fits(index, slots, end))) {
         GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Mission: no space for extension");
         return false;
     }

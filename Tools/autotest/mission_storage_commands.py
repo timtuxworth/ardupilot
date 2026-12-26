@@ -288,6 +288,48 @@ def overwrite(new, instance):
     print("Overwrite checks passed")
 
 
+def begin_upload(link, items, sent):
+    """Start an upload of the items, send only the first of them and let it time out."""
+    link.mav.mission_count_send(1, 1, len(items))
+    while True:
+        seq = receive(link, ["MISSION_REQUEST", "MISSION_REQUEST_INT"]).seq
+        if seq >= sent:
+            break
+        cmd, *fields = items[seq]
+        link.mav.mission_item_int_send(1, 1, seq, M.MAV_FRAME_GLOBAL_RELATIVE_ALT, cmd, 0, 1, *fields)
+    end = time.time() + 30
+    while time.time() < end:
+        msg = link.recv_match(type="STATUSTEXT", blocking=True, timeout=1)
+        if msg is not None and "Mission upload timeout" in msg.text:
+            return
+    raise RuntimeError("The upload did not time out")
+
+
+def cancelled(old, new, sd_kb, instance):
+    """An upload which stops leaves the exact values of the items it did not replace."""
+    boot = functools.partial(start_sitl, instance=instance)
+    with tempfile.TemporaryDirectory() as directory:
+        if sd_kb:
+            with boot(old, directory) as link:
+                link.mav.param_set_send(1, 1, b"BRD_SD_MISSION", sd_kb, M.MAV_PARAM_TYPE_REAL32)
+                receive(link, "PARAM_VALUE")
+        with boot(new, directory) as link:
+            upload(link, PRECISE)
+            begin_upload(link, LEGACY, 0)
+            check(link, PRECISE)
+            # items 0 to 3 are waypoints; each replacement has the same record
+            begin_upload(link, LEGACY, 4)
+            mixed = LEGACY[:4] + PRECISE[4:]
+            check(link, mixed)
+            time.sleep(3)
+        with boot(new, directory) as link:
+            check(link, mixed)
+            upload(link, PRECISE)
+            upload(link, LEGACY)
+            check(link, LEGACY)
+    print("Cancelled upload checks passed")
+
+
 def exercise(old, new, sd_kb, instance):
     boot = functools.partial(start_sitl, instance=instance)
     with tempfile.TemporaryDirectory() as directory:
@@ -330,7 +372,7 @@ if __name__ == "__main__":
     parser.add_argument("--storage", type=int, choices=(0, 64), default=0)
     parser.add_argument("--instance", type=int, default=78)
     parser.add_argument("--mode", default="all",
-                        choices=("all", "precision", "wide", "unsupported", "unknown", "altitude", "overwrite"),
+                        choices=("all", "precision", "wide", "unsupported", "unknown", "altitude", "overwrite", "cancel"),
                         help="unsupported expects firmware built without AP_MISSION_EXTENSIONS_ENABLED")
     args = parser.parse_args()
     old, new = args.old.resolve(), args.new.resolve()
@@ -340,6 +382,8 @@ if __name__ == "__main__":
         altitudes(old, new, args.instance)
     if args.mode in ("all", "overwrite") and not args.storage:
         overwrite(new, args.instance)
+    if args.mode in ("all", "cancel"):
+        cancelled(old, new, args.storage, args.instance)
     if args.mode in ("all", "wide"):
         wide(old, new, args.storage, args.instance)
     if args.mode in ("all", "unknown") and args.storage:
