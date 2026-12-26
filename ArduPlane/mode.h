@@ -543,9 +543,11 @@ private:
 
 #if HAL_QUADPLANE_ENABLED
     bool defer_qrtl_for_fence() const;
+    bool fence_recovery_in_progress(bool wait_for_turn);
     uint16_t qrtl_switch_radius() const;
-    uint32_t fence_approach_progress_ms;
-    float fence_approach_best_distance_m;
+    uint32_t fence_recovery_turn_ms;
+    uint32_t fence_recovery_progress_ms;
+    float fence_recovery_best_distance_m;
 
     // Switch to QRTL if enabled and within radius
     bool switch_QRTL();

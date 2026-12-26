@@ -8,7 +8,8 @@ bool ModeRTL::_enter()
     plane.rtl.done_climb = false;
 #if HAL_QUADPLANE_ENABLED
     plane.vtol_approach_s.approach_stage = Plane::VTOLApproach::Stage::RTL;
-    fence_approach_progress_ms = 0;
+    fence_recovery_turn_ms = 0;
+    fence_recovery_progress_ms = 0;
 
     // Quadplane specific checks
     if (plane.quadplane.available()) {
@@ -92,25 +93,11 @@ void ModeRTL::navigate()
         const bool defer_landing = defer_qrtl_for_fence();
         if (plane.quadplane.rtl_mode == QuadPlane::RTL_MODE::VTOL_APPROACH_QRTL) {
             if (!defer_landing) {
-                fence_approach_progress_ms = 0;
-            } else if (plane.vtol_approach_s.approach_stage == Plane::VTOLApproach::Stage::RTL) {
-                const uint32_t now = AP_HAL::millis();
-                const float distance_m = plane.current_loc.get_distance(plane.next_WP_loc);
-                if (fence_approach_progress_ms == 0) {
-                    fence_approach_progress_ms = now;
-                    fence_approach_best_distance_m = distance_m;
-                }
-                // Try to fly inside first. An aircraft circling outside a tight
-                // fence can make no inward progress, so allow the normal
-                // approach after 30 seconds without getting at least 5 m closer.
-                if (now - fence_approach_progress_ms < 30000U) {
-                    if (distance_m < fence_approach_best_distance_m - 5.0f) {
-                        fence_approach_progress_ms = now;
-                        fence_approach_best_distance_m = distance_m;
-                    }
-                    plane.nav_controller->update_waypoint(plane.current_loc, plane.next_WP_loc);
-                    return;
-                }
+                fence_recovery_progress_ms = 0;
+            } else if (plane.vtol_approach_s.approach_stage == Plane::VTOLApproach::Stage::RTL &&
+                       fence_recovery_in_progress(false)) {
+                plane.nav_controller->update_waypoint(plane.current_loc, plane.next_WP_loc);
+                return;
             }
             // VTOL approach landing
             AP_Mission::Mission_Command cmd;
@@ -122,7 +109,13 @@ void ModeRTL::navigate()
             return;
         }
 
-        if (!defer_landing && (AP_HAL::millis() - plane.last_mode_change_ms > 1000) && switch_QRTL()) {
+        const bool recovering = defer_landing && plane.quadplane.rtl_mode == QuadPlane::RTL_MODE::SWITCH_QRTL &&
+                                fence_recovery_in_progress(true);
+        if (recovering && plane.g.rtl_autoland == RtlAutoland::RTL_DISABLE) {
+            plane.nav_controller->update_waypoint(plane.current_loc, plane.next_WP_loc);
+            return;
+        }
+        if (!recovering && (AP_HAL::millis() - plane.last_mode_change_ms > 1000) && switch_QRTL()) {
             return;
         }
     }
@@ -189,6 +182,40 @@ uint16_t ModeRTL::qrtl_switch_radius() const
 {
     const uint16_t radius = abs(plane.g.rtl_radius);
     return radius == 0 ? abs(plane.aparm.loiter_radius) : radius;
+}
+
+bool ModeRTL::fence_recovery_in_progress(bool wait_for_turn)
+{
+    constexpr uint32_t turn_grace_ms = 30000;
+    constexpr uint32_t progress_timeout_ms = 30000;
+    constexpr float progress_step_m = 5.0f;
+    const uint32_t now = AP_HAL::millis();
+    if (fence_recovery_progress_ms == 0) {
+        if (wait_for_turn) {
+            if (fence_recovery_turn_ms == 0) {
+                fence_recovery_turn_ms = now;
+            }
+            // Give the outbound turn its own bounded window before measuring
+            // inward progress.
+            const Vector2f to_destination = plane.current_loc.get_distance_NE(plane.next_WP_loc);
+            if (now - fence_recovery_turn_ms < turn_grace_ms &&
+                !is_positive(plane.ahrs.groundspeed_vector() * to_destination)) {
+                return true;
+            }
+        }
+        fence_recovery_progress_ms = now;
+        fence_recovery_best_distance_m = plane.current_loc.get_distance(plane.next_WP_loc);
+    }
+    // Once progress stalls, allow the regular approach to take over.
+    if (now - fence_recovery_progress_ms >= progress_timeout_ms) {
+        return false;
+    }
+    const float distance_m = plane.current_loc.get_distance(plane.next_WP_loc);
+    if (distance_m < fence_recovery_best_distance_m - progress_step_m) {
+        fence_recovery_progress_ms = now;
+        fence_recovery_best_distance_m = distance_m;
+    }
+    return true;
 }
 
 // Switch to QRTL if enabled and within radius

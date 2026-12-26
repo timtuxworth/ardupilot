@@ -470,6 +470,32 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
             self.context_pop()
             self.reboot_sitl()
 
+    def FenceRTLMode1StalledRecovery(self):
+        """Complete a mode 1 fence recovery when the fixed-wing turn cannot fit."""
+        self.set_parameters({
+            'FENCE_TYPE': 2,
+            'FENCE_RADIUS': 30,
+            'FENCE_ACTION': 1,
+            'FENCE_ENABLE': 1,
+            'Q_RTL_MODE': 1,
+            'Q_RTL_ALT': 20,
+            'RTL_ALTITUDE': 80,
+            'RTL_RADIUS': 80,
+            'SIM_WIND_SPD': 0,
+        })
+        self.start_flying_simple_relhome_mission([
+            (mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 80),
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 1200, 0, 80),
+        ])
+        self.wait_message_field_values('FENCE_STATUS', {'breach_status': 1}, timeout=120)
+        self.wait_mode('RTL', timeout=5)
+        self.delay_sim_time(8, reason='allow fixed-wing recovery before a QRTL fallback')
+        self.assert_mode_is('RTL')
+        self.wait_mode('QRTL', timeout=120)
+        self.wait_sensor_state(mavutil.mavlink.MAV_SYS_STATUS_GEOFENCE,
+                               present=True, enabled=True, healthy=True, timeout=120)
+        self.wait_disarmed(timeout=180)
+
     def FenceRTLVtolApproach(self):
         """Recover before entering the VTOL approach when the RTL orbit exceeds the fence."""
         self.fence_rtl_before_qrtl(2, 'parameter', qrtl_mode=2, fence_radius=200, rtl_radius=300)
@@ -4975,6 +5001,7 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
             self.ParameterChecks,
             self.TestLogDownload,
             self.FenceRTLBeforeQRTL,
+            self.FenceRTLMode1StalledRecovery,
             self.FenceRTLVtolApproach,
             self.FenceRTLVtolApproachStalledRecovery,
             self.FenceRTLVtolApproachRebreach,
