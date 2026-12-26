@@ -158,6 +158,37 @@ def unsupported(old, new, sd_kb, instance):
     print("Unsupported command checks passed")
 
 
+def refused(old, new, sd_kb, instance):
+    """Firmware which does not execute a command refuses it by every route, and reads a stored one.
+
+    old executes MAV_CMD_CONDITION_GATE, new is Plane built with AP_MISSION_CONDITION_GATE_ENABLED=0."""
+    boot = functools.partial(start_sitl, instance=instance)
+    stored = [HOME, PLAIN[1], WIDE, PLAIN[2], WIDE_3D, PLAIN[1]]
+    with tempfile.TemporaryDirectory() as directory:
+        with boot(old, directory) as link:
+            link.mav.param_set_send(1, 1, b"BRD_SD_MISSION", sd_kb, M.MAV_PARAM_TYPE_REAL32)
+            receive(link, "PARAM_VALUE")
+        with boot(old, directory) as link:
+            upload(link, stored)
+        with boot(new, directory) as link:
+            check(link, stored)
+            # an edit of another item does not change it
+            stored[1] = (16, 1.5, 0, 0, 0, *LOC)
+            write_item(link, 1, stored[1])
+            check(link, stored)
+            write_item(link, 1, WIDE, expected=M.MAV_MISSION_UNSUPPORTED)
+            write_item(link, 1, WIDE, expected=M.MAV_MISSION_UNSUPPORTED, floats=True)
+            check(link, stored)
+            upload(link, stored, expected=M.MAV_MISSION_UNSUPPORTED)
+            upload(link, PLAIN)
+            # a file is stored as far as the refused item, like any other file with one
+            ftp_upload(link, [HOME, PLAIN[1], WIDE, PLAIN[2]])
+            check(link, [HOME, PLAIN[1]])
+            upload(link, PLAIN)
+            check(link, PLAIN)
+    print("Refused command checks passed")
+
+
 def corrupt_version(directory):
     path = Path(directory) / "mission.stg"
     data = bytearray(path.read_bytes())
@@ -433,13 +464,17 @@ def full(old, new, instance):
     print("Full mission checks passed")
 
 
-def write_item(link, seq, item):
+def write_item(link, seq, item, expected=M.MAV_MISSION_ACCEPTED, floats=False):
     link.mav.mission_write_partial_list_send(1, 1, seq, seq)
     receive(link, ["MISSION_REQUEST", "MISSION_REQUEST_INT"])
     cmd, *fields = item
-    link.mav.mission_item_int_send(1, 1, seq, M.MAV_FRAME_GLOBAL_RELATIVE_ALT, cmd, 0, 1, *fields)
+    if floats:
+        *fields, x, y, z = fields
+        link.mav.mission_item_send(1, 1, seq, M.MAV_FRAME_GLOBAL_RELATIVE_ALT, cmd, 0, 1, *fields, x * 1e-7, y * 1e-7, z)
+    else:
+        link.mav.mission_item_int_send(1, 1, seq, M.MAV_FRAME_GLOBAL_RELATIVE_ALT, cmd, 0, 1, *fields)
     ack = receive(link, "MISSION_ACK")
-    if ack.type != M.MAV_MISSION_ACCEPTED:
+    if ack.type != expected:
         raise RuntimeError(ack)
 
 
@@ -486,8 +521,9 @@ if __name__ == "__main__":
     parser.add_argument("--instance", type=int, default=78)
     parser.add_argument("--mode", default="all",
                         choices=("all", "precision", "wide", "unsupported", "unknown", "altitude", "overwrite", "cancel",
-                                 "full"),
-                        help="unsupported expects firmware built without AP_MISSION_EXTENSIONS_ENABLED")
+                                 "full", "refused"),
+                        help="unsupported expects firmware built without AP_MISSION_EXTENSIONS_ENABLED, "
+                        "refused expects Plane built with AP_MISSION_CONDITION_GATE_ENABLED=0")
     args = parser.parse_args()
     old, new = args.old.resolve(), args.new.resolve()
     if args.mode in ("all", "precision"):
@@ -496,6 +532,8 @@ if __name__ == "__main__":
         altitudes(old, new, args.instance)
     if args.mode in ("all", "overwrite") and not args.storage:
         overwrite(new, args.instance)
+    if args.mode == "refused":
+        refused(old, new, args.storage, args.instance)
     if args.mode in ("all", "full"):
         full(old, new, args.instance)
     if args.mode in ("all", "cancel"):

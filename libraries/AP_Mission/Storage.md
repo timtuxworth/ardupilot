@@ -343,13 +343,19 @@ the location flags marks this extension as required. A missing required
 entry causes a read failure. Existing 16-bit non-location records keep
 their original layout.
 
-Plane accepts MAV_CMD_CONDITION_GATE (4501) when `AP_MISSION_EXTENSIONS_ENABLED`
-is set, and stores, uploads and downloads it exactly. Other vehicles, and
-Plane without extensions, answer UNSUPPORTED, and direct item writes of such a
-record fail there.
+MAV_CMD_CONDITION_GATE (4501) is accepted by the builds which execute it,
+those of Plane with `AP_MISSION_CONDITION_GATE_ENABLED`. That is on in SITL
+only and needs `AP_MISSION_EXTENSIONS_ENABLED`. Every other build answers
+UNSUPPORTED to an upload, whichever message carries it, and refuses a mission
+file which holds one.
 
-Only Plane SITL executes it, and hardware skips it like any command Plane does
-not know. Geometry 0 tests whether the aircraft has passed a plane through the
+A stored one can still be found by a Plane build with extensions which does
+not execute it, after a change of firmware. The mission is read, flown and
+downloaded with all its items. That build skips the command like any command
+Plane does not know, so the DO commands after it run at once. The downloaded
+mission cannot be uploaded again until the command is removed.
+
+Geometry 0 tests whether the aircraft has passed a plane through the
 command's location perpendicular to the active leg. Parameter 2 selects
 horizontal (0) or three-dimensional (1) projection and occupies a type-specific
 bit. No extension is needed. As with other conditions, this delays subsequent
@@ -359,8 +365,9 @@ altitude leaves the condition unsatisfied.
 **Legacy firmware has no substitute for this record.** It would skip the
 item, so the version word of a mission holding one is `0x010065AE` instead of
 `0x65AE`. Legacy firmware does not recognise it and clears the mission. This
-firmware accepts either value, including a build that cannot execute the
-command, which skips the item like any command it does not know.
+firmware accepts either value in Plane builds with extensions. Other
+vehicles, and Plane without extensions, report an unknown mission format and
+leave it alone until it is cleared or replaced.
 
 The marker is written before the first such record, in the same storage
 area, by `AP_Mission_Storage::mark_wide()`. Nothing is written if that
@@ -428,7 +435,11 @@ also flips a bit in one entry and verifies that only that item reverts.
 Run `Tools/autotest/mission_storage_commands.py OLD_PLANE NEW_PLANE`
 with MAVLink 2 enabled for mixed precision, legacy edits and downgrade.
 Repeat with `--storage 64` for buffered SD. The internal case also
-fills 655 slots with legacy-representable commands. The Copter
+fills 655 slots with legacy-representable commands. `--mode refused` needs
+a Plane built with `--define=AP_MISSION_CONDITION_GATE_ENABLED=0`, and
+checks that it refuses MAV_CMD_CONDITION_GATE and reads a stored one.
+`Tools/autotest/mission_storage_master.py` compares what master and this
+firmware accept, store and send back. The Copter
 `SplineHoldPrecision` autotest exercises the hold in flight.
 
 ## Evaluating 14-byte waypoints

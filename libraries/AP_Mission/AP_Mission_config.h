@@ -32,6 +32,16 @@
 #define AP_MISSION_EXTENSIONS_ENABLED (AP_MISSION_ENABLED && (CONFIG_HAL_BOARD == HAL_BOARD_SITL || CONFIG_HAL_BOARD == HAL_BOARD_LINUX))
 #endif
 
+// Plane executes MAV_CMD_CONDITION_GATE, and accepts it in an upload. A build
+// which does not execute it refuses it, but reads a stored one.
+#ifndef AP_MISSION_CONDITION_GATE_ENABLED
+#define AP_MISSION_CONDITION_GATE_ENABLED (AP_MISSION_EXTENSIONS_ENABLED && CONFIG_HAL_BOARD == HAL_BOARD_SITL)
+#endif // AP_MISSION_CONDITION_GATE_ENABLED
+
+#if AP_MISSION_CONDITION_GATE_ENABLED && !AP_MISSION_EXTENSIONS_ENABLED
+#error "AP_MISSION_CONDITION_GATE_ENABLED needs AP_MISSION_EXTENSIONS_ENABLED"
+#endif // AP_MISSION_CONDITION_GATE_ENABLED && !AP_MISSION_EXTENSIONS_ENABLED
+
 // answer questions about the mission contents from an index built in the
 // background, instead of reading every command each time. On by default
 // for boards with more than 1MB of flash, and in SITL.
