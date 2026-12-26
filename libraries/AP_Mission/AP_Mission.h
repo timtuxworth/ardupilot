@@ -443,17 +443,12 @@ public:
         // return a human-readable interpretation of the ID stored in this command
         const char *type() const;
 
-        // comparison operator. The wire altitude bits, and a yaw which no
-        // vehicle flies, only change what is downloaded, so they do not
-        // make a different command
+        // comparison operator. A yaw which no vehicle flies only changes
+        // what is downloaded, so it does not make a different command
         bool operator ==(const Mission_Command &b) const;
         bool operator !=(const Mission_Command &b) const { return !operator==(b); }
 
 #if AP_MISSION_EXTENSIONS_ENABLED
-        // Original MAVLink z bits for download only. Positive zero is
-        // always representable and therefore means no altitude entry.
-        uint32_t altitude_bits;
-        uint32_t wire_altitude_bits() const;
         bool has_extension;
         AP_Mission_Storage::Extension extension;
 #endif

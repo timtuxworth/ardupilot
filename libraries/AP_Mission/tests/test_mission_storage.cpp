@@ -85,7 +85,7 @@ TEST(MissionStorage, WideMarkerPrecedesRecord)
     AP_Mission_Storage storage {};
     ASSERT_TRUE(storage.set_version(AP_MISSION_EEPROM_VERSION));
     const Record wide = wide_record();
-    ASSERT_TRUE(storage.store(1, wide, 1, nullptr, 0, true));
+    ASSERT_TRUE(storage.store(1, wide, 1, nullptr, true));
     EXPECT_TRUE(same_record(storage, 1, wide));
     uint32_t version = 0;
     ASSERT_TRUE(storage.read_version(version));
@@ -102,7 +102,7 @@ TEST(MissionStorage, NoMarkerWhenTheExtensionDoesNotFit)
     ASSERT_TRUE(storage.set_version(AP_MISSION_EEPROM_VERSION));
     const Extension extension {1, 0, 0, 0};
     const uint16_t full = storage.capacity();
-    EXPECT_FALSE(storage.store(full, wide_record(), full, &extension, 0, true));
+    EXPECT_FALSE(storage.store(full, wide_record(), full, &extension, true));
     EXPECT_FALSE(storage.wide_marked());
 }
 
@@ -117,8 +117,7 @@ static bool has_extension(const AP_Mission_Storage &storage, uint16_t index, uin
 {
     Extension extension;
     bool found = false;
-    uint32_t altitude_bits;
-    EXPECT_TRUE(storage.read_extension(index, waypoint_record(p1), extension, found, altitude_bits));
+    EXPECT_TRUE(storage.read_extension(index, waypoint_record(p1), extension, found));
     return found;
 }
 
@@ -131,10 +130,10 @@ TEST(MissionStorage, SpaceOfLaterItemsIsOnlyTakenWhenTheyAreReplaced)
     // fill the table from the last item backwards, until nothing more fits
     const uint16_t count = storage.capacity() / 2;
     for (uint16_t i = 1; i < count; i++) {
-        ASSERT_TRUE(storage.store(i, waypoint_record(7), count, nullptr, 0));
+        ASSERT_TRUE(storage.store(i, waypoint_record(7), count, nullptr));
     }
     uint16_t first = count - 1U;
-    while (first > 1 && storage.store(first, waypoint_record(7), count, &extension, 0)) {
+    while (first > 1 && storage.store(first, waypoint_record(7), count, &extension)) {
         first--;
     }
     ASSERT_GT(first, 1);
@@ -142,17 +141,17 @@ TEST(MissionStorage, SpaceOfLaterItemsIsOnlyTakenWhenTheyAreReplaced)
     ASSERT_TRUE(has_extension(storage, count - 1U, 7));
 
     // a single item does not take the space of the others
-    EXPECT_FALSE(storage.store(1, waypoint_record(7), count, &extension, 0));
+    EXPECT_FALSE(storage.store(1, waypoint_record(7), count, &extension));
     EXPECT_TRUE(has_extension(storage, first + 1U, 7));
     EXPECT_TRUE(has_extension(storage, count - 1U, 7));
 
     // an item which needs no space leaves them alone
-    EXPECT_TRUE(storage.store(1, waypoint_record(7), count, nullptr, 0, false, true));
+    EXPECT_TRUE(storage.store(1, waypoint_record(7), count, nullptr, false, true));
     EXPECT_TRUE(has_extension(storage, first + 1U, 7));
     EXPECT_TRUE(has_extension(storage, count - 1U, 7));
 
     // an item of a whole new mission can take it
-    EXPECT_TRUE(storage.store(1, waypoint_record(7), count, &extension, 0, false, true));
+    EXPECT_TRUE(storage.store(1, waypoint_record(7), count, &extension, false, true));
     EXPECT_TRUE(has_extension(storage, 1, 7));
     EXPECT_FALSE(has_extension(storage, count - 1U, 7));
     ASSERT_TRUE(storage.erase_extensions());
@@ -164,9 +163,9 @@ TEST(MissionStorage, SameRecordWithoutItsExtension)
     ASSERT_TRUE(storage.set_version(AP_MISSION_EEPROM_VERSION));
     ASSERT_TRUE(storage.erase_extensions());
     const Extension extension {1.5f, 2, 3, 4};
-    ASSERT_TRUE(storage.store(1, waypoint_record(7), 1, &extension, 0));
+    ASSERT_TRUE(storage.store(1, waypoint_record(7), 1, &extension));
     ASSERT_TRUE(has_extension(storage, 1, 7));
-    ASSERT_TRUE(storage.store(1, waypoint_record(7), 2, nullptr, 0, false, true));
+    ASSERT_TRUE(storage.store(1, waypoint_record(7), 2, nullptr, false, true));
     EXPECT_FALSE(has_extension(storage, 1, 7));
 }
 
@@ -178,7 +177,7 @@ TEST(MissionStorage, NoWideRecordWithoutMarker)
     Record before {};
     before.pack(MAV_CMD_NAV_WAYPOINT, 7, location);
     ASSERT_TRUE(storage.write(1, before));
-    EXPECT_FALSE(storage.store(1, wide_record(), 1, nullptr, 0, true));
+    EXPECT_FALSE(storage.store(1, wide_record(), 1, nullptr, true));
     EXPECT_FALSE(storage.write(1, wide_record(), true));
     EXPECT_TRUE(same_record(storage, 1, before));
     uint32_t version = 0;
@@ -192,7 +191,7 @@ TEST(MissionStorage, OrdinaryRecordKeepsLegacyVersion)
     ASSERT_TRUE(storage.set_version(AP_MISSION_EEPROM_VERSION));
     Record record {};
     record.pack(MAV_CMD_NAV_WAYPOINT, 7, location);
-    ASSERT_TRUE(storage.store(1, record, 1, nullptr, 0));
+    ASSERT_TRUE(storage.store(1, record, 1, nullptr));
     EXPECT_FALSE(storage.wide_marked());
     uint32_t version = 0;
     ASSERT_TRUE(storage.read_version(version));
@@ -256,27 +255,6 @@ TEST(MissionStorage, WaypointParameters)
     item.param2 = 0;
     item.param3 = 65536;
     EXPECT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_INVALID_PARAM3);
-}
-
-TEST(MissionStorage, WireAltitudeDoesNotMakeADifferentCommand)
-{
-    mavlink_mission_item_int_t item {};
-    item.command = MAV_CMD_NAV_WAYPOINT;
-    item.frame = MAV_FRAME_GLOBAL_RELATIVE_ALT;
-    item.x = -353629381;
-    item.y = 1491650857;
-    AP_Mission::Mission_Command a {};
-    AP_Mission::Mission_Command b {};
-    item.z = 10.0f;
-    ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, a), MAV_MISSION_ACCEPTED);
-    item.z = 10.001f;
-    ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, b), MAV_MISSION_ACCEPTED);
-    ASSERT_EQ(a.content.location.alt, b.content.location.alt);
-    ASSERT_NE(a.altitude_bits, b.altitude_bits);
-    EXPECT_TRUE(a == b);
-    // another field still does
-    b.p1 = 1;
-    EXPECT_TRUE(a != b);
 }
 
 static AP_Mission::Mission_Command command_from(uint16_t id, float p1, float p2, float p3, float p4)
@@ -372,7 +350,6 @@ TEST(MissionStorage, PaddingDoesNotMakeADifferentCommand)
         cmd.id = MAV_CMD_NAV_WAYPOINT;
         cmd.p1 = 5;
         cmd.type_specific_bits = 0;
-        cmd.altitude_bits = 0;
         cmd.has_extension = false;
         cmd.extension = {};
         Location &loc = cmd.content.location;
@@ -391,80 +368,38 @@ TEST(MissionStorage, PaddingDoesNotMakeADifferentCommand)
     EXPECT_TRUE(a != b);
 }
 
-TEST(MissionStorage, CentimetreAltitudeNeedsNoBits)
+TEST(MissionStorage, AltitudeIsTheNearestCentimetre)
 {
     mavlink_mission_item_int_t item {};
     item.command = MAV_CMD_NAV_WAYPOINT;
-    item.frame = MAV_FRAME_GLOBAL_RELATIVE_ALT;
     item.x = -353629381;
     item.y = 1491650857;
-    AP_Mission::Mission_Command cmd {};
-    // whole numbers of centimetres which truncation or one rounding step
-    // would move, such as the 1002 cm a legacy mission downloads
-    const struct { float z; int32_t cm; } whole[] = {
-        {35.1f, 3510}, {10.02f, 1002}, {100.25f, 10025}, {0.0f, 0},
+    const struct { float z; int32_t cm; } cases[] = {
+        // whole centimetres, some of which truncation would move
+        {35.1f, 3510}, {10.02f, 1002}, {100.25f, 10025}, {0.0f, 0}, {-0.0f, 0}, {-35.1f, -3510},
+        // 120 ft, and others between centimetres
+        {36.576f, 3658}, {-36.576f, -3658}, {0.004f, 0}, {0.006f, 1}, {82999.75f, 8299975},
     };
-    for (const auto &w : whole) {
-        item.z = w.z;
-        ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
-        EXPECT_EQ(cmd.content.location.alt, w.cm);
-        EXPECT_EQ(cmd.wire_altitude_bits(), 0U) << w.z;
-        mavlink_mission_item_int_t result {};
-        ASSERT_TRUE(AP_Mission::mission_cmd_to_mavlink_int(cmd, result));
-        EXPECT_FLOAT_EQ(result.z, w.z);
-    }
-    // between centimetres, and a negative zero, keep their bits
-    for (float z : {-1.125f, 36.576f, -0.0f}) {
-        item.z = z;
-        ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
-        EXPECT_NE(cmd.wire_altitude_bits(), 0U) << z;
-    }
-}
-
-TEST(MissionStorage, WireAltitude)
-{
-    mavlink_mission_item_int_t item {};
-    item.command = MAV_CMD_NAV_WAYPOINT;
-    item.x = -353629381;
-    item.y = 1491650857;
-    AP_Mission::Mission_Command cmd {};
-    mavlink_mission_item_int_t result {};
     for (auto frame : {MAV_FRAME_GLOBAL, MAV_FRAME_GLOBAL_RELATIVE_ALT
 #if AP_TERRAIN_AVAILABLE
                        , MAV_FRAME_GLOBAL_TERRAIN_ALT
 #endif
          }) {
         item.frame = frame;
-        for (float z : {0.0f, -0.0f, 100.25f, -1.125f, 0.005f, 82999.75f}) {
-            item.z = z;
+        for (const auto &c : cases) {
+            item.z = c.z;
+            AP_Mission::Mission_Command cmd {};
             ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
+            EXPECT_EQ(cmd.content.location.alt, c.cm) << c.z;
             EXPECT_FALSE(cmd.has_extension);
-            EXPECT_EQ(cmd.content.location.alt, int32_t(z * 100.0f));
-            const float legacy = cmd.content.location.alt * 0.01f;
-            EXPECT_EQ(cmd.wire_altitude_bits() != 0, memcmp(&z, &legacy, sizeof(z)) != 0);
+            mavlink_mission_item_int_t result {};
             ASSERT_TRUE(AP_Mission::mission_cmd_to_mavlink_int(cmd, result));
             EXPECT_EQ(result.frame, frame);
             EXPECT_EQ(result.x, item.x);
             EXPECT_EQ(result.y, item.y);
-            EXPECT_EQ(memcmp(&result.z, &z, sizeof(z)), 0);
+            EXPECT_FLOAT_EQ(result.z, c.cm * 0.01f);
         }
     }
-
-    item.param1 = 1.75f;
-    item.param2 = 3.25f;
-    item.param3 = 2.5f;
-    item.param4 = 90.125f;
-    item.z = -1.125f;
-    ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
-    ASSERT_TRUE(cmd.has_extension);
-    EXPECT_EQ(cmd.content.location.alt, -112);
-    ASSERT_TRUE(AP_Mission::mission_cmd_to_mavlink_int(cmd, result));
-    EXPECT_FLOAT_EQ(result.z, -1.125f);
-    EXPECT_FLOAT_EQ(result.param4, 90.125f);
-    cmd.content.location.alt = 375;
-    EXPECT_EQ(cmd.wire_altitude_bits(), 0U);
-    ASSERT_TRUE(AP_Mission::mission_cmd_to_mavlink_int(cmd, result));
-    EXPECT_FLOAT_EQ(result.z, 3.75f);
 }
 
 TEST(MissionStorage, DownloadOnlyOptions)

@@ -19,7 +19,7 @@ bool AP_Mission_Storage::tail_write(uint32_t distance, const void *data, uint32_
     return be->write(size_bytes() - distance, data, len);
 }
 
-bool AP_Mission_Storage::read_extension(uint16_t index, const Record &record, Extension &extension, bool &found, uint32_t &altitude_bits) const
+bool AP_Mission_Storage::read_extension(uint16_t index, const Record &record, Extension &extension, bool &found) const
 {
     found = false;
     uint8_t data[sizeof(Extension)] {};
@@ -27,7 +27,7 @@ bool AP_Mission_Storage::read_extension(uint16_t index, const Record &record, Ex
     if (!table.ready()) {
         return false;
     }
-    switch (table.find(index, record.bytes, data, blocks, &altitude_bits)) {
+    switch (table.find(index, record.bytes, data, blocks)) {
     case AP_Mission_Table::Result::IO_ERROR:
         return false;
     case AP_Mission_Table::Result::ABSENT:
@@ -49,7 +49,7 @@ void AP_Mission_Storage::load_extensions(uint16_t count)
     table.load(4U + count * sizeof(Record));
 }
 
-bool AP_Mission_Storage::store(uint16_t index, const Record &record, uint16_t count, const Extension *extension, uint32_t altitude_bits, bool wide, bool replacing_rest)
+bool AP_Mission_Storage::store(uint16_t index, const Record &record, uint16_t count, const Extension *extension, bool wide, bool replacing_rest)
 {
     if (extension != nullptr && !extension->valid(record.id())) {
         return false;
@@ -65,13 +65,12 @@ bool AP_Mission_Storage::store(uint16_t index, const Record &record, uint16_t co
         // the entries of other items may be there: change nothing
         return false;
     }
-    if (table.entries() == 0 && extension == nullptr && !altitude_bits) {
+    if (table.entries() == 0 && extension == nullptr) {
         return write_record();
     }
     const uint8_t blocks = extension ? extension->required_blocks(record.id()) : 0;
-    const uint8_t slots = blocks + unsigned(altitude_bits != 0);
-    if (!table.fits(index, slots, end) &&
-        !(replacing_rest && table.truncate(index + 1U) && table.fits(index, slots, end))) {
+    if (!table.fits(index, blocks, end) &&
+        !(replacing_rest && table.truncate(index + 1U) && table.fits(index, blocks, end))) {
         GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Mission: no space for extension");
         return false;
     }
@@ -80,10 +79,10 @@ bool AP_Mission_Storage::store(uint16_t index, const Record &record, uint16_t co
     if (!write_record()) {
         return false;
     }
-    if (extension == nullptr && !altitude_bits) {
+    if (extension == nullptr) {
         return table.remove(index);
     }
-    return table.set(index, record.bytes, reinterpret_cast<const uint8_t *>(extension), blocks, end, altitude_bits);
+    return table.set(index, record.bytes, reinterpret_cast<const uint8_t *>(extension), blocks, end);
 }
 
 void AP_Mission_Storage::truncate(uint16_t count)

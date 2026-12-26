@@ -20,8 +20,8 @@ LOC = (-353629380, 1491650850, 100)
 HOME = (16, 0, 0, 0, 0, *LOC)
 PRECISE = [
     HOME, HOME,
-    (16, 0, 0, 0, 0, *LOC[:2], -1.125),
-    (16, 1.75, 5.25, 7.75, 90.125, *LOC[:2], -1.125),
+    (16, 0, 0, 0, 0, *LOC[:2], -1.1200000047683716),
+    (16, 1.75, 5.25, 7.75, 90.125, *LOC[:2], -1.1200000047683716),
     (42702, 4, 0.75, 12345.25, -17.03125, 12, -2, 0),
     (42703, 3.75, -12.25, 5.5, 90.25, 2, 0, 0),
     (1000, -30.25, 120.5, 0, 0, 16, 0, 1),
@@ -240,7 +240,7 @@ def fetch(link):
 
 
 def altitudes(old, new, instance):
-    """Altitudes a centimetre value represents take no extension space."""
+    """Altitudes are stored to the nearest centimetre and take no extension space."""
     boot = functools.partial(start_sitl, instance=instance)
 
     def waypoints(z, count):
@@ -251,6 +251,16 @@ def altitudes(old, new, instance):
         with boot(new, directory) as link:
             upload(link, waypoints(35.1, 400))
             first = fetch(link)
+            upload(link, first)
+            if fetch(link) != first:
+                raise RuntimeError("Altitudes changed on the second upload")
+    with tempfile.TemporaryDirectory() as directory:
+        # 120 ft is not a whole number of centimetres
+        with boot(new, directory) as link:
+            upload(link, waypoints(36.576, 400))
+            first = fetch(link)
+            if len(first) != 401 or any(abs(item[7] - 36.576) > 0.005 for item in first[1:]):
+                raise RuntimeError("Altitudes are not within 5 mm")
             upload(link, first)
             if fetch(link) != first:
                 raise RuntimeError("Altitudes changed on the second upload")

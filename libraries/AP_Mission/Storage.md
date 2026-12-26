@@ -161,23 +161,12 @@ the old direction encoding on unmarked records. LOITER_TURNS keeps both
 scaling flags. These defaults need no extension and do not change which
 parameters the vehicle executes.
 
-### Original altitude on download
+### Altitude
 
-For a stored mission location, execution uses the same `Location` in
-centimetres and the same altitude frame as before. When converting from
-MAVLink, compare the bits of z in metres with the float32 the legacy
-decoder would produce from those centimetres. If they differ, preserve
-the original bits in one additional 12-byte entry. For example, −1.125 m
-executes at −112 cm and downloads as −1.125 m. The home slot is managed
-separately and always reflects the vehicle's home.
-
-The altitude is independent of the parameter blocks. An exactly
-representable altitude costs nothing. Altitude alone uses one entry.
-A waypoint with all four precise parameters and an inexact altitude uses
-three entries (36 bytes) plus the shared trailer. The extra field does
-not activate any parameter overrides. A missing or invalid altitude
-entry falls back to centimetres. If a script changes the stored height,
-the old float is discarded when it no longer converts to that height.
+Records hold altitudes in whole centimetres. With extensions, an uploaded
+altitude is rounded to the nearest centimetre, so 36.576 m (120 ft) is flown
+and downloaded as 36.58 m. Without extensions it is truncated towards zero as
+before, to 36.57 m. An altitude never needs an extension.
 
 ### NAV_WAYPOINT
 
@@ -373,10 +362,7 @@ trailer, and lookup is a binary search. A later entry of an item is
 checked together with the payload of its earlier entries, so blocks from
 different writes are never combined. Four-parameter commands store
 parameters 1 and 3 first, followed by parameters 2 and 4 in a continuation
-with the same index. A final optional altitude entry also sets the high
-bit. Its payload is the tag `ALT1` followed by the float32 bits. Its
-CRC-16 is complemented so a parameter reader cannot mistake this entry
-for block two on an unchanged record. The item index retains all 15 bits.
+with the same index. The item index retains all 15 bits.
 
 An entry is used only while the base record it was written for is
 unchanged. If older firmware edits an item, that item reads its legacy

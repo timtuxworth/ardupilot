@@ -1,5 +1,6 @@
 #include <AP_gtest.h>
 
+#include <AP_Math/crc.h>
 #include <AP_Mission/AP_Mission_Table.h>
 
 #include <algorithm>
@@ -197,39 +198,56 @@ TEST(MissionTable, ReplaceChangesBlockCount)
     EXPECT_EQ(again.entries(), 0U);
 }
 
-TEST(MissionTable, IndependentAltitude)
+// Earlier development builds stored an altitude in a tagged entry after the
+// parameters. It is not used, but it must not hide or change other entries.
+TEST(MissionTable, TaggedAltitudeEntryIsIgnored)
 {
     MemBackend backend(SIZE);
-    AP_Mission_Table table(backend);
-    table.load(RECORDS_END);
     const auto v = make_value(16, 2);
-    const uint32_t bits = 0xBF900000; // -1.125 m
-    uint8_t data[16] {};
-    uint8_t blocks;
-    uint32_t altitude;
-    for (uint8_t n : {0, 1, 2, 1, 0}) {
-        ASSERT_TRUE(table.set(1, v.record, v.data, n, RECORDS_END, bits));
+    for (uint8_t n : {0, 1, 2}) {
+        // items 1 and 3 have parameters, item 2 also has the tagged entry
+        uint16_t slot = 0;
+        const auto entry_at = [&backend](uint16_t s) {
+            return &backend.bytes[SIZE - 8 - (s + 1U) * 12U];
+        };
+        AP_Mission_Table::pack_entry(entry_at(slot++), 1, 0, v.record, v.data);
+        for (uint8_t block = 0; block < n; block++) {
+            AP_Mission_Table::pack_entry(entry_at(slot++), 2, block, v.record, v.data);
+        }
+        uint8_t check[15 + 12 - 2 + 16];
+        uint8_t *tagged = entry_at(slot++);
+        const uint16_t item_block = 2 | 0x8000U;
+        const uint32_t payload[2] {0x31544C41U, 0xBF900000U};
+        memcpy(tagged, &item_block, 2);
+        memcpy(tagged + 2, payload, 8);
+        memcpy(check, v.record, 15);
+        memcpy(check + 15, tagged, 10);
+        memcpy(check + 25, v.data, n * 8U);
+        const uint16_t crc = ~crc16_ccitt(check, 25 + n * 8U, 0xFFFF);
+        memcpy(tagged + 10, &crc, 2);
+        AP_Mission_Table::pack_entry(entry_at(slot++), 3, 0, v.record, v.data);
+        AP_Mission_Table::pack_trailer(&backend.bytes[SIZE - 8], slot);
+
+        AP_Mission_Table table(backend);
         table.load(RECORDS_END);
-        EXPECT_EQ(table.entries(), 1 + n);
-        ASSERT_EQ(table.find(1, v.record, data, blocks, &altitude), AP_Mission_Table::Result::FOUND);
-        EXPECT_EQ(altitude, bits);
+        ASSERT_EQ(table.entries(), 3 + n);
+        uint8_t data[16] {};
+        uint8_t blocks;
+        for (uint16_t item : {1, 3}) {
+            EXPECT_EQ(table.find(item, v.record, data, blocks), AP_Mission_Table::Result::FOUND);
+            EXPECT_EQ(blocks, 1);
+        }
+        table.find(2, v.record, data, blocks);
         EXPECT_EQ(blocks, n);
         EXPECT_EQ(memcmp(data, v.data, n * 8U), 0);
-        // A parameter-only reader never sees altitude as a continuation.
-        table.find(1, v.record, data, blocks);
-        EXPECT_EQ(blocks, n);
-        auto edited = v;
-        edited.record[3] ^= 1;
-        EXPECT_EQ(table.find(1, edited.record, data, blocks, &altitude), AP_Mission_Table::Result::ABSENT);
-        EXPECT_EQ(altitude, 0U);
+        // replacing the item takes the entry away
+        ASSERT_TRUE(table.set(2, v.record, v.data, 1, RECORDS_END));
+        EXPECT_EQ(table.entries(), 3U);
+        ASSERT_TRUE(table.remove(2));
+        EXPECT_EQ(table.entries(), 2U);
+        EXPECT_EQ(table.find(3, v.record, data, blocks), AP_Mission_Table::Result::FOUND);
+        ASSERT_TRUE(table.erase());
     }
-    ASSERT_TRUE(table.set(1, v.record, v.data, 2, RECORDS_END, bits));
-    backend.bytes[SIZE - 8 - 3 * 12 + 6] ^= 1;
-    ASSERT_EQ(table.find(1, v.record, data, blocks, &altitude), AP_Mission_Table::Result::FOUND);
-    EXPECT_EQ(altitude, 0U);
-    EXPECT_EQ(blocks, 2);
-    ASSERT_TRUE(table.remove(1));
-    EXPECT_EQ(table.reserved_bytes(), 0U);
 }
 
 TEST(MissionTable, Truncate)
@@ -427,13 +445,9 @@ TEST(MissionTable, SameBaseReplacementNeverMixes)
 {
     struct Case {
         uint8_t old_blocks, new_blocks;
-        uint32_t old_alt, new_alt;
     };
     const Case cases[] = {
-        {2, 2, 0, 0}, {2, 2, 0xBF900000, 0xBF900000}, {2, 2, 0xBF900000, 0x40400000},
-        {1, 1, 0xBF900000, 0x40400000}, {0, 0, 0xBF900000, 0x40400000},
-        {2, 2, 0, 0x40400000}, {2, 2, 0xBF900000, 0}, {2, 1, 0xBF900000, 0x40400000},
-        {1, 2, 0, 0}, {2, 0, 0, 0x40400000},
+        {2, 2}, {1, 1}, {2, 1}, {1, 2},
     };
     const Value base = make_value(7, 2);
     Value next = base;
@@ -448,39 +462,33 @@ TEST(MissionTable, SameBaseReplacementNeverMixes)
                 AP_Mission_Table t(backend);
                 t.load(RECORDS_END);
                 ASSERT_TRUE(t.set(2, other.record, other.data, 2, RECORDS_END));
-                ASSERT_TRUE(t.set(4, base.record, base.data, c.old_blocks, RECORDS_END, c.old_alt));
+                ASSERT_TRUE(t.set(4, base.record, base.data, c.old_blocks, RECORDS_END));
                 ASSERT_TRUE(t.set(9, other.record, other.data, 2, RECORDS_END));
                 backend.arm(0, torn ? 0 : position, torn ? position : 0);
-                const bool done = t.set(4, next.record, next.data, c.new_blocks, RECORDS_END, c.new_alt);
+                const bool done = t.set(4, next.record, next.data, c.new_blocks, RECORDS_END);
                 backend.arm(0, 0);
 
                 AP_Mission_Table again(backend);
                 again.load(RECORDS_END);
                 uint8_t data[16] {};
                 uint8_t blocks = 0;
-                uint32_t alt = 0;
-                const auto result = again.find(4, base.record, data, blocks, &alt);
+                again.find(4, base.record, data, blocks);
                 const bool old_params = blocks == c.old_blocks && memcmp(data, base.data, blocks * 8U) == 0;
                 const bool new_params = blocks == c.new_blocks && memcmp(data, next.data, blocks * 8U) == 0;
                 const bool prefix = memcmp(data, base.data, blocks * 8U) == 0 || memcmp(data, next.data, blocks * 8U) == 0;
                 // Parameters are one version or fewer blocks of one version.
-                // The altitude is the one written with the parameters, or the
-                // base value.
-                const bool ok = (old_params && (alt == 0 || alt == c.old_alt)) ||
-                                (new_params && (alt == 0 || alt == c.new_alt)) ||
-                                (prefix && alt == 0 && blocks < std::max(c.old_blocks, c.new_blocks));
+                const bool ok = old_params || new_params ||
+                                (prefix && blocks < std::max(c.old_blocks, c.new_blocks));
                 EXPECT_TRUE(ok) << "old " << unsigned(c.old_blocks) << " new " << unsigned(c.new_blocks)
-                                << " position " << position << (torn ? " torn" : "") << " blocks " << unsigned(blocks) << " alt " << alt;
+                                << " position " << position << (torn ? " torn" : "") << " blocks " << unsigned(blocks);
                 if (done) {
-                    EXPECT_TRUE(new_params && alt == c.new_alt);
+                    EXPECT_TRUE(new_params);
                 }
-                (void)result;
                 EXPECT_TRUE(matches(again, 2, other) && matches(again, 9, other)) << "unrelated entry lost";
                 // a retry completes the change
-                ASSERT_TRUE(again.set(4, next.record, next.data, c.new_blocks, RECORDS_END, c.new_alt));
-                again.find(4, base.record, data, blocks, &alt);
+                ASSERT_TRUE(again.set(4, next.record, next.data, c.new_blocks, RECORDS_END));
+                again.find(4, base.record, data, blocks);
                 EXPECT_EQ(blocks, c.new_blocks);
-                EXPECT_EQ(alt, c.new_alt);
                 EXPECT_EQ(memcmp(data, next.data, blocks * 8U), 0);
             }
         }
@@ -539,7 +547,7 @@ TEST(MissionTable, UnreadableTrailerIsNotEmpty)
     t.load(RECORDS_END);
     const Value one = make_value(1, 2);
     const Value two = make_value(2, 1);
-    ASSERT_TRUE(t.set(1, one.record, one.data, 2, RECORDS_END, 0x40400000));
+    ASSERT_TRUE(t.set(1, one.record, one.data, 2, RECORDS_END));
     const auto saved = backend.bytes;
 
     // persistent failure: nothing is changed and reads report the error
@@ -567,11 +575,9 @@ TEST(MissionTable, UnreadableTrailerIsNotEmpty)
     EXPECT_FALSE(transient.unreadable());
     AP_Mission_Table reboot(backend);
     reboot.load(RECORDS_END);
-    EXPECT_EQ(reboot.entries(), 4U);
-    uint32_t alt = 0;
-    EXPECT_EQ(reboot.find(1, one.record, data, blocks, &alt), AP_Mission_Table::Result::FOUND);
+    EXPECT_EQ(reboot.entries(), 3U);
+    EXPECT_EQ(reboot.find(1, one.record, data, blocks), AP_Mission_Table::Result::FOUND);
     EXPECT_EQ(blocks, 2);
-    EXPECT_EQ(alt, 0x40400000U);
     EXPECT_TRUE(matches(reboot, 2, two));
 }
 

@@ -1140,7 +1140,7 @@ bool AP_Mission::read_cmd_from_storage(uint16_t index, Mission_Command& cmd) con
 #if AP_MISSION_EXTENSIONS_ENABLED
         AP_Mission_Storage::Extension value;
         bool found;
-        if (!_storage.read_extension(index, record, value, found, cmd.altitude_bits)) {
+        if (!_storage.read_extension(index, record, value, found)) {
             return false;
         }
         if (found) {
@@ -1190,7 +1190,7 @@ bool AP_Mission::read_cmd_from_storage(uint16_t index, Mission_Command& cmd) con
     }
 
 #if AP_MISSION_EXTENSIONS_ENABLED
-    if (!wide_location && !_storage.read_extension(index, record, cmd.extension, cmd.has_extension, cmd.altitude_bits)) {
+    if (!wide_location && !_storage.read_extension(index, record, cmd.extension, cmd.has_extension)) {
         return false;
     }
 #endif
@@ -1339,7 +1339,7 @@ bool AP_Mission::write_cmd_to_storage(uint16_t index, const Mission_Command& cmd
     if (wide_location) {
         extension = cmd.p1 != 0 ? &wide_param : nullptr;
     }
-    const bool stored = _storage.store(index, record, _cmd_total.get(), extension, cmd.wire_altitude_bits(), wide_location, replacing_rest);
+    const bool stored = _storage.store(index, record, _cmd_total.get(), extension, wide_location, replacing_rest);
 #else
     const bool stored = !wide_location && _storage.write(index, record);
 #endif
@@ -1468,24 +1468,6 @@ bool AP_Mission::Mission_Command::operator ==(const Mission_Command &b) const
            x.terrain_alt == y.terrain_alt && x.origin_alt == y.origin_alt &&
            x.loiter_xtrack == y.loiter_xtrack;
 }
-
-#if AP_MISSION_EXTENSIONS_ENABLED
-uint32_t AP_Mission::Mission_Command::wire_altitude_bits() const
-{
-    if (!altitude_bits || !AP_Mission::stored_in_location(id)) {
-        return 0;
-    }
-    // A script may edit the Location after reading a command. Never
-    // override a new centimetre altitude with the previous wire value.
-    float metres;
-    memcpy(&metres, &altitude_bits, sizeof(metres));
-    if (!isfinite(metres) || fabsf(metres) >= LOCATION_ALT_MAX_M ||
-        int32_t(metres * 100.0f) != content.location.alt) {
-        return 0;
-    }
-    return altitude_bits;
-}
-#endif
 
 MAV_MISSION_RESULT AP_Mission::sanity_check_params(const mavlink_mission_item_int_t& packet)
 {
@@ -2434,23 +2416,12 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
         default:
             return MAV_MISSION_UNSUPPORTED_FRAME;
         }
-        cmd.content.location.set_alt_m(packet.z, frame);
 #if AP_MISSION_EXTENSIONS_ENABLED
-        const float legacy_m = cmd.content.location.alt * 0.01f;
-        if (memcmp(&packet.z, &legacy_m, sizeof(legacy_m)) != 0) {
-            // set_alt_m() truncates, so a whole number of centimetres can
-            // arrive one short. Only a value between centimetres needs
-            // its own bits.
-            const int32_t cm = isfinite(packet.z) ? lroundf(packet.z * 100.0f) : 0;
-            const float cm_m = cm * 0.01f;
-            if (isfinite(packet.z) && signbit(cm_m) == signbit(packet.z) &&
-                (is_equal(cm_m, packet.z) || is_equal(nextafterf(cm_m, packet.z), packet.z))) {
-                cmd.content.location.set_alt_cm(cm, frame);
-            } else {
-                memcpy(&cmd.altitude_bits, &packet.z, sizeof(packet.z));
-            }
-        }
-#endif
+        // the nearest centimetre, where set_alt_m() truncates
+        cmd.content.location.set_alt_cm(lroundf(packet.z * 100.0f), frame);
+#else
+        cmd.content.location.set_alt_m(packet.z, frame);
+#endif // AP_MISSION_EXTENSIONS_ENABLED
     }
 
     // if we got this far then it must have been successful
@@ -3056,12 +3027,6 @@ bool AP_Mission::mission_cmd_to_mavlink_int(const AP_Mission::Mission_Command& c
         packet.y = cmd.content.location.lng;
 
         packet.z = cmd.content.location.alt * 0.01f;   // cmd alt in cm to m
-#if AP_MISSION_EXTENSIONS_ENABLED
-        const uint32_t bits = cmd.wire_altitude_bits();
-        if (bits) {
-            memcpy(&packet.z, &bits, sizeof(bits));
-        }
-#endif
         if (cmd.content.location.relative_alt) {
             packet.frame = MAV_FRAME_GLOBAL_RELATIVE_ALT;
         } else {
