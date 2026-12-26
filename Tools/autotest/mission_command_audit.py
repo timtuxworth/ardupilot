@@ -118,8 +118,9 @@ def read(link, seq):
 
 
 def compare(sent, actual):
+    # altitudes are stored to the nearest centimetre
     return ' '.join('%s=%s->%s' % (k, a, b) for k, a, b in zip(FIELDS, sent, actual)
-                    if a != b and not (math.isnan(a) and math.isnan(b)))
+                    if a != b and not (math.isnan(a) and math.isnan(b)) and not (k == 'z' and abs(a - b) < 0.00501))
 
 
 def test(binary, directory, model, instance):

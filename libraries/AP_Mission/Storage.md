@@ -328,7 +328,8 @@ from the repository root with MAVLink 2 enabled, the pinned dialect XML
 available and pymavlink installed. Select the matching model for another
 vehicle with `--model quad`, `--model rover` or `--model vectored`.
 Choose a free SITL instance with `--instance`. A run reports accepted
-and rejected vectors, field changes and measured block sizes. Use
+and rejected vectors, field changes and measured block sizes. An altitude
+rounded to the nearest centimetre is not a change. Use
 `--expect reference.csv` to fail on changes relative to an independently
 reviewed result for that vehicle. A mixed upload is checked after reboot.
 These disarmed storage tests do not demonstrate command execution.
