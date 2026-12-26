@@ -215,6 +215,39 @@ TEST(MissionStorage, WireAltitudeDoesNotMakeADifferentCommand)
     EXPECT_TRUE(a != b);
 }
 
+// the bytes between the fields hold whatever was in memory before
+TEST(MissionStorage, PaddingDoesNotMakeADifferentCommand)
+{
+    using Command = AP_Mission::Mission_Command;
+    Command a;
+    Command b;
+    memset((void *)&a, 0x00, sizeof(a));
+    memset((void *)&b, 0xFF, sizeof(b));
+    for (Command *each : {&a, &b}) {
+        Command &cmd = *each;
+        cmd.index = 3;
+        cmd.id = MAV_CMD_NAV_WAYPOINT;
+        cmd.p1 = 5;
+        cmd.type_specific_bits = 0;
+        cmd.altitude_bits = 0;
+        cmd.has_extension = false;
+        cmd.extension = {};
+        Location &loc = cmd.content.location;
+        loc.relative_alt = 1;
+        loc.loiter_ccw = 0;
+        loc.terrain_alt = 0;
+        loc.origin_alt = 0;
+        loc.loiter_xtrack = 0;
+        loc.alt = 1000;
+        loc.lat = -353629381;
+        loc.lng = 1491650857;
+    }
+    ASSERT_NE(memcmp((const void *)&a, (const void *)&b, sizeof(Command)), 0);
+    EXPECT_TRUE(a == b);
+    b.content.location.loiter_ccw = 1;
+    EXPECT_TRUE(a != b);
+}
+
 TEST(MissionStorage, CentimetreAltitudeNeedsNoBits)
 {
     mavlink_mission_item_int_t item {};

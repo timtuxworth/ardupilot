@@ -1401,6 +1401,30 @@ void AP_Mission::write_home_to_storage()
     }
 }
 
+// Compares each field, because the padding between them is not set.
+bool AP_Mission::Mission_Command::operator ==(const Mission_Command &b) const
+{
+    if (index != b.index || id != b.id || p1 != b.p1 || type_specific_bits != b.type_specific_bits) {
+        return false;
+    }
+#if AP_MISSION_EXTENSIONS_ENABLED
+    if (has_extension != b.has_extension ||
+        (has_extension && memcmp(&extension, &b.extension, sizeof(extension)) != 0)) {
+        return false;
+    }
+#endif // AP_MISSION_EXTENSIONS_ENABLED
+    if (!AP_Mission::stored_in_location(id)) {
+        // these structures are packed and use up to 12 bytes
+        return memcmp((const void *)&content, (const void *)&b.content, 12) == 0;
+    }
+    const Location &x = content.location;
+    const Location &y = b.content.location;
+    return x.lat == y.lat && x.lng == y.lng && x.alt == y.alt &&
+           x.relative_alt == y.relative_alt && x.loiter_ccw == y.loiter_ccw &&
+           x.terrain_alt == y.terrain_alt && x.origin_alt == y.origin_alt &&
+           x.loiter_xtrack == y.loiter_xtrack;
+}
+
 #if AP_MISSION_EXTENSIONS_ENABLED
 uint32_t AP_Mission::Mission_Command::wire_altitude_bits() const
 {
