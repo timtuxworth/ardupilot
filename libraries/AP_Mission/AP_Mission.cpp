@@ -215,6 +215,8 @@ void AP_Mission::init()
     if (_commands_max == 0 || _cmd_total.get() < 0 || _cmd_total.get() > _commands_max) {
         // Leave the saved count intact so restoring the file or firmware works.
         _cmd_total.set(0);
+    }
+    if (_commands_max == 0) {
         GCS_SEND_TEXT(MAV_SEVERITY_WARNING, _unknown_format ? "Mission format unknown: clear it" : "Mission storage unavailable");
     }
 
