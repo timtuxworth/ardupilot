@@ -33,7 +33,7 @@
 #endif
 
 // Plane executes MAV_CMD_CONDITION_GATE, and accepts it in an upload. A build
-// which does not execute it refuses it, but reads a stored one.
+// which does not execute it refuses it, and a stored mission which holds one.
 #ifndef AP_MISSION_CONDITION_GATE_ENABLED
 #define AP_MISSION_CONDITION_GATE_ENABLED (AP_MISSION_EXTENSIONS_ENABLED && CONFIG_HAL_BOARD == HAL_BOARD_SITL)
 #endif // AP_MISSION_CONDITION_GATE_ENABLED

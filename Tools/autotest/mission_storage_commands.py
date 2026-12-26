@@ -159,7 +159,7 @@ def unsupported(old, new, sd_kb, instance):
 
 
 def refused(old, new, sd_kb, instance):
-    """Firmware which does not execute a command refuses it by every route, and reads a stored one.
+    """Firmware which does not execute a command refuses it by every route, and does not fly a stored one.
 
     old executes MAV_CMD_CONDITION_GATE, new is Plane built with AP_MISSION_CONDITION_GATE_ENABLED=0."""
     boot = functools.partial(start_sitl, instance=instance)
@@ -171,14 +171,20 @@ def refused(old, new, sd_kb, instance):
         with boot(old, directory) as link:
             upload(link, stored)
         with boot(new, directory) as link:
+            link.mav.mission_request_list_send(1, 1)
+            if receive(link, "MISSION_COUNT").count > 1:
+                raise RuntimeError("A mission with a command which is not executed was loaded")
+            if not prearm_text(link, "Mission format unknown"):
+                raise RuntimeError("Arming did not report the unknown format")
+        # it was left alone
+        with boot(old, directory) as link:
             check(link, stored)
-            # an edit of another item does not change it
-            stored[1] = (16, 1.5, 0, 0, 0, *LOC)
-            write_item(link, 1, stored[1])
-            check(link, stored)
+        with boot(new, directory) as link:
+            upload(link, PLAIN)
+            check(link, PLAIN)
             write_item(link, 1, WIDE, expected=M.MAV_MISSION_UNSUPPORTED)
             write_item(link, 1, WIDE, expected=M.MAV_MISSION_UNSUPPORTED, floats=True)
-            check(link, stored)
+            check(link, PLAIN)
             upload(link, stored, expected=M.MAV_MISSION_UNSUPPORTED)
             upload(link, PLAIN)
             # a file is stored as far as the refused item, like any other file with one

@@ -155,7 +155,9 @@ extensions. That happens in these cases:
 - A value is out of the range which the extension of its command may hold.
 - There is no room for the extension of an item being written. A single
   item does not take the space of the others. An upload which replaces every
-  later item can, starting from the last, because those are written next.
+  later item can, starting from the last, because those are written next. If
+  that upload is then cancelled, the items which lost their extensions keep
+  their legacy values, and no message is sent.
 - A new record needs the space of the table. The extensions of the last
   items are dropped. That only rewrites the trailer, moves no entry and
   leaves the items uploaded first exact.
@@ -350,11 +352,10 @@ only and needs `AP_MISSION_EXTENSIONS_ENABLED`. Every other build answers
 UNSUPPORTED to an upload, whichever message carries it, and refuses a mission
 file which holds one.
 
-A stored one can still be found by a Plane build with extensions which does
-not execute it, after a change of firmware. The mission is read, flown and
-downloaded with all its items. That build skips the command like any command
-Plane does not know, so the DO commands after it run at once. The downloaded
-mission cannot be uploaded again until the command is removed.
+After a change of firmware, a build which does not execute the command can
+find a stored mission which holds one. It reports an unknown mission format,
+as described below, because skipping the command would run the DO commands
+after it at once.
 
 Geometry 0 tests whether the aircraft has passed a plane through the
 command's location perpendicular to the active leg. Parameter 2 selects
@@ -366,9 +367,9 @@ altitude leaves the condition unsatisfied.
 **Legacy firmware has no substitute for this record.** It would skip the
 item, so the version word of a mission holding one is `0x010065AE` instead of
 `0x65AE`. Legacy firmware does not recognise it and clears the mission. This
-firmware accepts either value in Plane builds with extensions. Other
-vehicles, and Plane without extensions, report an unknown mission format and
-leave it alone until it is cleared or replaced.
+firmware accepts either value in the builds which execute the command. Every
+other build reports an unknown mission format, refuses to arm and leaves the
+mission alone until it is cleared or replaced.
 
 The marker is written before the first such record, in the same storage
 area, by `AP_Mission_Storage::mark_wide()`. Nothing is written if that
@@ -438,7 +439,7 @@ with MAVLink 2 enabled for mixed precision, legacy edits and downgrade.
 Repeat with `--storage 64` for buffered SD. The internal case also
 fills 655 slots with legacy-representable commands. `--mode refused` needs
 a Plane built with `--define=AP_MISSION_CONDITION_GATE_ENABLED=0`, and
-checks that it refuses MAV_CMD_CONDITION_GATE and reads a stored one.
+checks that it refuses MAV_CMD_CONDITION_GATE and a mission which holds one.
 `Tools/autotest/mission_storage_master.py` compares what master and this
 firmware accept, store and send back. The Copter
 `SplineHoldPrecision` autotest exercises the hold in flight.

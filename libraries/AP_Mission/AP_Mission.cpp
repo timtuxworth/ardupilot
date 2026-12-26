@@ -19,12 +19,10 @@
 #include <AC_Fence/AC_Fence.h>
 #include <AP_Logger/AP_Logger.h>
 
-// Plane reads a stored MAV_CMD_CONDITION_GATE, the only command with a 16-bit
-// id and a location. Other vehicles do not know the format of such a mission.
-#define AP_MISSION_WIDE_CMD_ENABLED (AP_MISSION_EXTENSIONS_ENABLED && APM_BUILD_TYPE(APM_BUILD_ArduPlane))
-
-// it is only accepted in an upload if this build executes it
-#define AP_MISSION_ACCEPTS_CONDITION_GATE (AP_MISSION_CONDITION_GATE_ENABLED && APM_BUILD_TYPE(APM_BUILD_ArduPlane))
+// MAV_CMD_CONDITION_GATE is the only command with a 16-bit id and a location.
+// A build which does not execute it does not know the format of a mission
+// which holds one, so that it is not flown without it.
+#define AP_MISSION_WIDE_CMD_ENABLED (AP_MISSION_CONDITION_GATE_ENABLED && APM_BUILD_TYPE(APM_BUILD_ArduPlane))
 
 const AP_Param::GroupInfo AP_Mission::var_info[] = {
 
@@ -1907,7 +1905,7 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
         cmd.content.nav_delay.sec_utc = packet.param4; // absolute time's second (utc)
         break;
 
-#if AP_MISSION_ACCEPTS_CONDITION_GATE
+#if AP_MISSION_WIDE_CMD_ENABLED
     case MAV_CMD_CONDITION_GATE:
         // Geometry zero is the plane perpendicular to the active leg.
         if (fpclassify(packet.param1) != FP_ZERO) {
@@ -1918,7 +1916,7 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
         }
         cmd.type_specific_bits = uint8_t(packet.param2);
         break;
-#endif // AP_MISSION_ACCEPTS_CONDITION_GATE
+#endif // AP_MISSION_WIDE_CMD_ENABLED
 
     case MAV_CMD_CONDITION_DELAY:                       // MAV ID: 112
         cmd.content.delay.seconds = packet.param1;      // delay in seconds
