@@ -31,9 +31,10 @@ bool ModeRTL::_enter()
         if (vtol_landing && (quadplane.motors->get_desired_spool_state() == AP_Motors::DesiredSpoolState::THROTTLE_UNLIMITED)) {
             const float distance_m = plane.current_loc.get_distance(plane.next_WP_loc);
             // Preserve the mode 1 radius handoff when already in VTOL flight.
-            // Fixed-wing assist can also run the VTOL motors at full spool.
+            // Fixed-wing assist and tailsitters can also run the VTOL motors at full spool.
             if (quadplane.rtl_mode == QuadPlane::RTL_MODE::SWITCH_QRTL &&
-                !quadplane.in_assisted_flight() && distance_m < qrtl_switch_radius() &&
+                !quadplane.in_assisted_flight() && !quadplane.tailsitter.is_in_fw_flight() &&
+                distance_m < qrtl_switch_radius() &&
                 defer_qrtl_for_fence()) {
                 IGNORE_RETURN(plane.set_mode(plane.mode_qrtl, ModeReason::QRTL_INSTEAD_OF_RTL));
                 return true;
