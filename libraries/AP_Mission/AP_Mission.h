@@ -895,10 +895,10 @@ public:
 
 #if AP_MISSION_INDEX_ENABLED
     // why the index cannot answer, if it cannot. item is the unreadable command
-    AP_Mission_Index::Failure index_failure(uint16_t &item) const { return _index.failure(item); }
+    AP_Mission_Index::Failure index_failure(uint16_t &item) const;
 
     // true while the index is still being built
-    bool index_pending() const { return !_index.complete(_cmd_total); }
+    bool index_pending() const;
 
     // index more commands for up to limit_us; called from the vehicle scheduler
     void index_update(uint32_t limit_us);

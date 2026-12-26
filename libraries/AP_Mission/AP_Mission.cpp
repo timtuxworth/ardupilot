@@ -4027,10 +4027,10 @@ bool AP_Mission::cmd_has_location(const uint16_t command)
 // index more commands, for as long as the time budget allows
 void AP_Mission::index_update(uint32_t limit_us)
 {
+    WITH_SEMAPHORE(_rsem);
     if (!index_pending()) {
         return;
     }
-    WITH_SEMAPHORE(_rsem);
     const IndexReader reader {*this};
     const uint32_t budget_us = MIN(limit_us, uint32_t(hal.util->get_soft_armed() ? AP_MISSION_INDEX_ARMED_US : AP_MISSION_INDEX_DISARMED_US));
     const uint32_t start_us = AP_HAL::micros();
@@ -4039,6 +4039,18 @@ void AP_Mission::index_update(uint32_t limit_us)
             break;
         }
     } while (AP_HAL::micros() - start_us < budget_us);
+}
+
+AP_Mission_Index::Failure AP_Mission::index_failure(uint16_t &item) const
+{
+    WITH_SEMAPHORE(_rsem);
+    return _index.failure(item);
+}
+
+bool AP_Mission::index_pending() const
+{
+    WITH_SEMAPHORE(_rsem);
+    return !_index.complete(_cmd_total);
 }
 
 AP_Mission::ScanResult AP_Mission::find_item(MAV_CMD command) const

@@ -1,4 +1,8 @@
 #include <AP_gtest.h>
+#include <atomic>
+#include <chrono>
+#include <thread>
+
 #include <AP_AHRS/AP_AHRS.h>
 #include <AP_Mission/AP_Mission.h>
 #include <GCS_MAVLink/GCS_Dummy.h>
@@ -63,6 +67,30 @@ TEST(MissionStorage, LegacyRecords)
     EXPECT_EQ(record.p1(), 0xDCBA);
     EXPECT_EQ(memcmp(record.bytes + 5, location, 10), 0);
 }
+
+#if AP_MISSION_INDEX_ENABLED
+// the index changes on other threads, so nothing reads it without the semaphore
+TEST(MissionStorage, IndexIsReadUnderTheSemaphore)
+{
+    const AP_Mission &mission = mission_holder.mission;
+    std::atomic<bool> pending_done {false};
+    std::atomic<bool> failure_done {false};
+    std::thread pending;
+    std::thread failure;
+    {
+        WITH_SEMAPHORE(mission_holder.mission.get_semaphore());
+        pending = std::thread([&]() { mission.index_pending(); pending_done = true; });
+        failure = std::thread([&]() { uint16_t item; mission.index_failure(item); failure_done = true; });
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        EXPECT_FALSE(pending_done);
+        EXPECT_FALSE(failure_done);
+    }
+    pending.join();
+    failure.join();
+    EXPECT_TRUE(pending_done);
+    EXPECT_TRUE(failure_done);
+}
+#endif // AP_MISSION_INDEX_ENABLED
 
 #if AP_MISSION_EXTENSIONS_ENABLED
 // A legacy reader clears a mission whose version word it does not know and
