@@ -352,12 +352,51 @@ TEST(MissionStorage, WaypointParameters)
     EXPECT_FLOAT_EQ(result.param2, item.param2);
     EXPECT_FLOAT_EQ(result.param3, item.param3);
     EXPECT_FLOAT_EQ(result.param4, item.param4);
+}
 
-    item.param2 = -1;
-    EXPECT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_INVALID_PARAM2);
-    item.param2 = 0;
-    item.param3 = 65536;
-    EXPECT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_INVALID_PARAM3);
+// values which an extension cannot hold are stored as they are without one
+TEST(MissionStorage, OutOfRangeValuesUseTheRecord)
+{
+    const struct {
+        uint16_t id;
+        float p1, p2, p3, p4;
+        int32_t x;
+        uint16_t record_p1;
+    } cases[] {
+        {MAV_CMD_NAV_LOITER_UNLIM, 0, 0, 70000, 0, 0, 4464},
+        {MAV_CMD_NAV_LOITER_TO_ALT, 0, -70000, 0, 0, 0, 4464},
+        {MAV_CMD_NAV_LOITER_TURNS, 300, 0, 50, 0, 0, 255 | 50 << 8},
+        {MAV_CMD_NAV_LOITER_TIME, 70000, 0, 50, 0, 0, 4464},
+        {MAV_CMD_NAV_TAKEOFF, 70000, 0, 0, 0, 0, 4464},
+        {MAV_CMD_NAV_LAND, 70000, 0, 0, 0, 0, 4464},
+        {MAV_CMD_DO_GUIDED_LIMITS, 65536, 0, 0, 0, 0, 0},
+        {MAV_CMD_DO_SET_RESUME_REPEAT_DIST, 70000, 0, 0, 0, 0, 4464},
+        {MAV_CMD_NAV_ALTITUDE_WAIT, 100, 1, 256, 0, 0, 0},
+        {MAV_CMD_DO_ENGINE_CONTROL, 1, 0, 656, 0, 0, 0},
+        {MAV_CMD_NAV_SCRIPT_TIME, 4, 256, 0, 0, 0, 0},
+        {MAV_CMD_NAV_SCRIPT_TIME, 4.5f, 10, 0, 0, 0, 0},
+        {MAV_CMD_NAV_SCRIPT_TIME, 4, 10, 0, 0, 40000, 0},
+        {MAV_CMD_NAV_ATTITUDE_TIME, 10, 181, 0, 0, 0, 0},
+        {MAV_CMD_NAV_ATTITUDE_TIME, 10, 0, 91, 0, 0, 0},
+        {MAV_CMD_NAV_ATTITUDE_TIME, 10, 0, 0, 361, 0, 0},
+        {MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW, 10, 20, 0, 0, 256, 0},
+    };
+    for (const auto &c : cases) {
+        SCOPED_TRACE(c.id);
+        mavlink_mission_item_int_t item {};
+        item.command = c.id;
+        item.frame = MAV_FRAME_GLOBAL_RELATIVE_ALT;
+        item.param1 = c.p1;
+        item.param2 = c.p2;
+        item.param3 = c.p3;
+        item.param4 = c.p4;
+        item.x = c.x;
+        AP_Mission::Mission_Command cmd {};
+        ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
+        EXPECT_EQ(cmd.p1, c.record_p1);
+        EXPECT_FALSE(cmd.has_extension);
+        EXPECT_TRUE(cmd.inexact);
+    }
 }
 
 static AP_Mission::Mission_Command command_from(uint16_t id, float p1, float p2, float p3, float p4)
@@ -630,19 +669,14 @@ TEST(MissionStorage, GuidedLimits)
     item.param1 = 0.75f;
     ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
     ASSERT_TRUE(cmd.has_extension);
-    EXPECT_EQ(cmd.p1, 1);
+    EXPECT_EQ(cmd.p1, 0);
     EXPECT_FLOAT_EQ(cmd.precise_p1(), 0.75f);
     EXPECT_EQ(cmd.guided_timeout_ms(), 750U);
     EXPECT_TRUE(cmd.extension.valid(cmd.id));
     item.param1 = 0.0005f;
     ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
-    EXPECT_EQ(cmd.p1, 1);
     EXPECT_FLOAT_EQ(cmd.precise_p1(), 0.0005f);
     EXPECT_EQ(cmd.guided_timeout_ms(), 1U);
-    item.param1 = -1;
-    EXPECT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_INVALID_PARAM1);
-    item.param1 = 65536;
-    EXPECT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_INVALID_PARAM1);
 }
 
 TEST(MissionStorage, AltitudeWaitInterval)
@@ -654,15 +688,14 @@ TEST(MissionStorage, AltitudeWaitInterval)
     ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
     EXPECT_FALSE(cmd.has_extension);
     EXPECT_EQ(cmd.content.altitude_wait.wiggle_time, 10);
-    // a sub-second interval must stay positive in the base record
     item.param3 = 0.75f;
     ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
     ASSERT_TRUE(cmd.has_extension);
-    EXPECT_EQ(cmd.content.altitude_wait.wiggle_time, 1);
+    EXPECT_EQ(cmd.content.altitude_wait.wiggle_time, 0);
     EXPECT_FLOAT_EQ(cmd.precise_scalar(cmd.content.altitude_wait.wiggle_time), 0.75f);
     item.param3 = 2.25f;
     ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
-    EXPECT_EQ(cmd.content.altitude_wait.wiggle_time, 3);
+    EXPECT_EQ(cmd.content.altitude_wait.wiggle_time, 2);
     item.param3 = 0;
     ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
     EXPECT_FALSE(cmd.has_extension);
@@ -675,24 +708,20 @@ TEST(MissionStorage, LegacyCentimetres)
     item.command = MAV_CMD_DO_ENGINE_CONTROL;
     item.param1 = 1;
     AP_Mission::Mission_Command cmd {};
-    // Every legacy centimetre must survive download/reupload without
-    // changing the integer value or consuming a precision block.
+    // every centimetre survives a download and another upload
     for (uint32_t cm = 0; cm <= UINT16_MAX; cm++) {
         item.param3 = cm * 0.01f;
         ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
-        ASSERT_FALSE(cmd.has_extension);
-        ASSERT_EQ(cmd.content.do_engine_control.height_delay_cm, cm);
+        ASSERT_EQ(cmd.content.do_engine_control.height_delay_cm, uint16_t(item.param3 * 100));
+        mavlink_mission_item_int_t result {};
+        ASSERT_TRUE(AP_Mission::mission_cmd_to_mavlink_int(cmd, result));
+        ASSERT_FLOAT_EQ(result.param3, item.param3);
     }
     item.param3 = 0.005f;
     ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
-    EXPECT_EQ(cmd.content.do_engine_control.height_delay_cm, 1);
+    EXPECT_EQ(cmd.content.do_engine_control.height_delay_cm, 0);
     ASSERT_TRUE(cmd.has_extension);
     EXPECT_FLOAT_EQ(cmd.precise_scalar(cmd.content.do_engine_control.height_delay_cm * 0.01f), 0.005f);
-    item.param3 = 656;
-    EXPECT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_INVALID_PARAM3);
-    item.command = MAV_CMD_NAV_ALTITUDE_WAIT;
-    item.param3 = 256;
-    EXPECT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_INVALID_PARAM3);
 }
 
 TEST(MissionStorage, ScalarExecution)
@@ -711,7 +740,7 @@ TEST(MissionStorage, ScalarExecution)
     item.frame = MAV_FRAME_GLOBAL_RELATIVE_ALT_INT;
     item.param1 = 0.005f;
     ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
-    EXPECT_EQ(cmd.p1, 1);
+    EXPECT_EQ(cmd.p1, 0);
     EXPECT_FLOAT_EQ(cmd.payload_descent_m(), 0.005f);
     item.param1 = 0;
     ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
@@ -738,7 +767,8 @@ TEST(MissionStorage, GimbalModes)
     EXPECT_FALSE(cmd.has_extension);
     item.param1 = 90.25f;
     ASSERT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
-    EXPECT_GT(cmd.content.gimbal_manager_pitchyaw.pitch_angle_deg, 90);
+    EXPECT_EQ(cmd.content.gimbal_manager_pitchyaw.pitch_angle_deg, 90);
+    EXPECT_FLOAT_EQ(cmd.precise_param(1, 0), 90.25f);
     item.param1 = item.param2 = item.param3 = item.param4 = NAN;
     EXPECT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_INVALID);
     item.x = GIMBAL_MANAGER_FLAGS_NEUTRAL;

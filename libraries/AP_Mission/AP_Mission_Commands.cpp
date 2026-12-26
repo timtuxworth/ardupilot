@@ -231,9 +231,16 @@ bool AP_Mission::start_command_do_gimbal_manager_pitchyaw(const AP_Mission::Miss
 
     const auto &g = cmd.content.gimbal_manager_pitchyaw;
     const bool yaw_lock = g.flags & GIMBAL_MANAGER_FLAGS_YAW_LOCK;
-    const float pitch = cmd.precise_param(1, g.pitch_angle_deg);
-    const float yaw = cmd.precise_param(2, g.yaw_angle_deg);
-    if (isfinite(pitch) && isfinite(yaw) && fabsf(pitch) <= 90 && fabsf(yaw) <= 360) {
+    // the record selects angles or rates, and an exact value in range refines it
+    if (abs(g.pitch_angle_deg) <= 90 && abs(g.yaw_angle_deg) <= 360) {
+        float pitch = cmd.precise_param(1, g.pitch_angle_deg);
+        if (isnan(pitch) || fabsf(pitch) > 90) {
+            pitch = g.pitch_angle_deg;
+        }
+        float yaw = cmd.precise_param(2, g.yaw_angle_deg);
+        if (isnan(yaw) || fabsf(yaw) > 360) {
+            yaw = g.yaw_angle_deg;
+        }
         mount->set_angle_target(gimbal_instance, 0, pitch, yaw, yaw_lock);
         return true;
     }

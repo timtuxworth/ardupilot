@@ -9363,7 +9363,7 @@ return update()
     def AltitudeWaitPrecision(self):
         """Verify fractional altitude-wait timing from elevator cycles"""
         # A wiggle takes about four seconds. Measure consecutive starts
-        # above that duration to distinguish 5.5 s from the 6 s fallback.
+        # above that duration to distinguish 5.5 s from the 5 s in the record.
         self.check_altitude_wait_wiggle(5.5, measure=True)
 
     def check_altitude_wait_wiggle(self, interval, measure=False):

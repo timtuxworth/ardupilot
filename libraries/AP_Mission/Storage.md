@@ -61,8 +61,9 @@ remains 65,535 bytes so earlier readers find the table at the same offset.
 | Table entries | 65,535 | uint16 in the trailer | a new trailer |
 | Index lists | 16 items, uint16 indices | `AP_MISSION_INDEX_LIST_MAX` | |
 
-A write that would exceed the capacity of the area, or an extension that does
-not fit, is refused before anything is changed.
+A write that would exceed the capacity of the area is refused before
+anything is changed. Extensions never reduce the number of items, see
+"Items without their exact values".
 
 ## Layers
 
@@ -146,6 +147,34 @@ board or the custom build server enables it. The mission index
 (`AP_MISSION_INDEX_ENABLED`) is on in SITL, Linux builds and for boards with
 more than 1 MB of flash.
 
+### Items without their exact values
+
+An item which firmware without extensions accepts is accepted in every
+build. Its record is the one that firmware writes, and an extension only
+adds what the record does not hold. When the exact values are not kept, the
+item is flown and downloaded from its record, as it is by firmware without
+extensions. That happens in these cases:
+
+- A value is out of the range which the extension of its command may hold.
+- There is no room for the extension of an item being written. A single
+  item does not take the space of the others. An upload which replaces every
+  later item can, starting from the last, because those are written next.
+- A new record needs the space of the table. The extensions of the last
+  items are dropped. That only rewrites the trailer, moves no entry and
+  leaves the items uploaded first exact.
+
+An item whose record is unchanged but which has no extension any more has
+its old entry removed, so it cannot find it. The first loss in each upload
+sends "Mission: some exact values were not stored". Writes from scripts and
+from vehicle code share one message until the next upload.
+
+The extension of a wide location record with a nonzero p1 is the exception.
+That record cannot be read without it, so it is never dropped, and the item
+is refused if it does not fit.
+
+`Tools/autotest/mission_storage_master.py` compares the answers, downloads
+and records of a build with those of unmodified firmware for each command.
+
 ### Optional location parameters
 
 The command-specific mask in `location_default_mask()` controls both NaN
@@ -184,7 +213,7 @@ Negative pass radii round-trip but request no Plane pass-by offset. They
 do not implement a counter-clockwise orbit. Copter, Rover and Sub time
 waypoint holds in milliseconds. Rover retains the legacy no-hold behaviour
 for p1 above INT16_MAX. Otherwise unsupported fields, including yaw, are
-retained for download only. This accepts finite hold and
+retained for download only. The extension holds finite hold and
 acceptance values from 0 to 65,535, finite signed pass distances up to
 65,535 metres in magnitude, and finite or default yaw.
 
@@ -192,7 +221,7 @@ acceptance values from 0 to 65,535, finite signed pass distances up to
 
 The legacy turn count, scaled radius, direction and exit flags are written
 as before. If the decoded turn count and radius match the uploaded floats
-exactly, that item requires no extension. This accepts finite
+exactly, that item requires no extension. The extension holds finite
 turn counts from 0 through 255 and signed radii up to 65,535 metres in
 magnitude. Existing vehicle limits and default radius behaviour still apply.
 
@@ -201,7 +230,7 @@ magnitude. Existing vehicle limits and default radius behaviour still apply.
 The base holds whole seconds and direction. Legacy firmware reports a
 radius of +1 or -1. The extension retains fractional seconds and the signed
 radius as MAVLink floats whenever the legacy round trip would change them.
-This includes an explicit zero radius. Accepted durations range from 0 to
+This includes an explicit zero radius. The extension holds durations from 0 to
 65,535 seconds. Vehicle timers round to milliseconds. Plane uses the radius
 for its orbit and keeps the configured default for magnitudes up to one
 metre. Copter and Rover retain their hold behaviour.
@@ -223,13 +252,12 @@ as zero. Copter times spline holds and attitude commands in milliseconds.
 Plane uses centidegrees for takeoff pitch and centimetres for abort altitude.
 Storage precision does not add support for a command to another vehicle.
 
-Script command numbers remain integers. Arguments in x and y must fit
-signed 16 bits. Downgrade rounds a positive timeout up to whole seconds
-so it cannot become unlimited. The two floating arguments fall back to
-half precision with saturation. A gimbal motion needs a complete valid
-angle or rate pair. Retract and neutral can omit both. The fallback uses
-an invalid pitch when truncating an angle would incorrectly select angle
-mode. Integer-only flags and device IDs remain in the base record.
+Script arguments in x and y are stored in signed 16 bits. The two floating
+arguments fall back to half precision. The record of a gimbal command
+selects angles or rates, and exact values refine it. An unspecified (NaN)
+angle or rate is only accepted with extensions, and needs the other pair to
+be complete. Retract and neutral can omit both. Such a record has an invalid
+pitch when the angles are not specified, which selects rates.
 
 ### Defined fields retained for download
 
@@ -263,18 +291,17 @@ Each affected item adds one 12-byte entry only when its base value would
 change. The first float holds the original scalar in MAVLink units and
 the other float is zero. The command ID identifies the field.
 
-| Command | Wire field | Accepted range | Base record on downgrade |
+| Command | Wire field | Range of the extension | Base record |
 | --- | --- | --- | --- |
-| DO_GUIDED_LIMITS | p1 timeout | 0–65535 s | Whole seconds rounded up, zero remains unlimited |
+| DO_GUIDED_LIMITS | p1 timeout | 0–65535 s | Whole seconds |
 | DO_SET_RESUME_REPEAT_DIST | p1 distance | 0–65535 m | Whole metres |
-| NAV_ALTITUDE_WAIT | p3 wiggle interval | 0–255 s | Whole seconds rounded up, zero remains disabled |
-| NAV_PAYLOAD_PLACE | p1 descent limit | 0–655.35 m | Whole centimetres, minimum one for positive values |
-| DO_ENGINE_CONTROL | p3 height delay | 0–655.35 m | Whole centimetres, minimum one for positive values |
+| NAV_ALTITUDE_WAIT | p3 wiggle interval | 0–255 s | Whole seconds |
+| NAV_PAYLOAD_PLACE | p1 descent limit | 0–655.35 m | Whole centimetres |
+| DO_ENGINE_CONTROL | p3 height delay | 0–655.35 m | Whole centimetres |
 | DO_SET_ROI_WPNEXT_OFFSET | p7 yaw offset | −327.68–327.67 degrees | Signed whole centidegrees |
 
-A downgrade can lengthen a guided timeout or a wiggle interval by less
-than one second. Sub-centimetre engine delays and descent limits become
-one centimetre.
+Base values are truncated, so a guided timeout or script timeout of less than
+a second becomes zero in the record, which is unlimited.
 The pitch and roll offsets in p5 and p6 are integers on MISSION_ITEM_INT.
 
 ### Scalar execution
@@ -296,7 +323,7 @@ fractional commands without changing the record or table layout.
 The precision of the stored command does not imply equivalent sensor or
 actuator resolution. Copter GuidedTimeoutPrecision measures the guided
 leg duration. Plane AltitudeWaitPrecision measures elevator cycles at a
-5.5 s setting to distinguish them from the 6 s legacy fallback. Copter
+5.5 s setting to distinguish them from the 5 s of the record. Copter
 ResumeRepeatPrecision checks the distance set by the command handler.
 
 Run `Tools/autotest/mission_command_audit.py build/sitl/bin/arduplane plane.csv`

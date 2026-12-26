@@ -733,7 +733,7 @@ bool ModeAuto::do_nav_wp(const AP_Mission::Mission_Command& cmd, bool always_sto
     Location cmdloc = cmd.content.location;
     cmdloc.sanitize(rover.current_loc);
 
-    if (cmd.id == MAV_CMD_NAV_LOITER_TIME || (cmd.id == MAV_CMD_NAV_WAYPOINT && cmd.p1 <= INT16_MAX)) {
+    if ((cmd.id == MAV_CMD_NAV_LOITER_TIME || cmd.id == MAV_CMD_NAV_WAYPOINT) && cmd.p1 <= INT16_MAX) {
         loiter_duration_ms = cmd.get_loiter_time_ms();
     } else {
         loiter_duration_ms = (int16_t)cmd.p1 < 0 ? 0U : cmd.p1 * 1000U;

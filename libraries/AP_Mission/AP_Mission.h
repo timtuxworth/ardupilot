@@ -450,6 +450,7 @@ public:
 
 #if AP_MISSION_EXTENSIONS_ENABLED
         bool has_extension;
+        bool inexact;   // values were sent which cannot be stored
         AP_Mission_Storage::Extension extension;
 #endif
 
