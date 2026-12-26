@@ -8489,20 +8489,33 @@ return update()
         self.set_parameter("SCR_USER1", count + 1)
         self.wait_text("Failed to create WP %u" % count, check_context=True)
         self.assert_parameter_value("MIS_TOTAL", count)
-        # Thirteen free bytes cannot hold even the smallest extension.
-        # Reject the replacement before modifying the original waypoint.
-        kind = mavutil.mavlink.MAV_MISSION_TYPE_MISSION
-        self.mav.mav.mission_write_partial_list_send(1, 1, 1, 1, kind)
-        request = self.assert_receive_message("MISSION_REQUEST")
-        if request.seq != 1 or request.mission_type != kind:
-            raise NotAchievedException("Unexpected partial request: %s" % request)
-        self.mav.mav.mission_item_int_send(
-            1, 1, 1, mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT,
-            mavutil.mavlink.MAV_CMD_NAV_LOITER_TURNS, 0, 1, 1.5, 0, -375.5, 0,
-            -353629380, 1491650850, 100, kind)
-        ack = self.assert_receive_message("MISSION_ACK")
-        if ack.type != mavutil.mavlink.MAV_MISSION_ERROR:
-            raise NotAchievedException("Expected full-storage rejection: %s" % ack)
+        # Thirteen free bytes cannot hold even the smallest extension, so an
+        # edit which wants one is stored as firmware without extensions does
+        m = mavutil.mavlink
+
+        def read_item():
+            self.mav.mav.mission_request_int_send(1, 1, 1, m.MAV_MISSION_TYPE_MISSION)
+            return self.assert_receive_message("MISSION_ITEM_INT")
+
+        def write_item(command, *fields):
+            self.mav.mav.mission_write_partial_list_send(1, 1, 1, 1, m.MAV_MISSION_TYPE_MISSION)
+            request = self.assert_receive_message("MISSION_REQUEST")
+            if request.seq != 1 or request.mission_type != m.MAV_MISSION_TYPE_MISSION:
+                raise NotAchievedException("Unexpected partial request: %s" % request)
+            self.mav.mav.mission_item_int_send(
+                1, 1, 1, m.MAV_FRAME_GLOBAL_RELATIVE_ALT, command, 0, 1, *fields, m.MAV_MISSION_TYPE_MISSION)
+            ack = self.assert_receive_message("MISSION_ACK")
+            if ack.type != m.MAV_MISSION_ACCEPTED:
+                raise NotAchievedException("Item refused: %s" % ack)
+
+        old = read_item()
+        write_item(m.MAV_CMD_NAV_LOITER_TURNS, 1.5, 0, -375.5, 0, -353629380, 1491650850, 100)
+        self.wait_statustext("Mission: some exact values were not stored", check_context=True)
+        item = read_item()
+        if (item.command, item.param1, item.param3) != (m.MAV_CMD_NAV_LOITER_TURNS, 1, -370):
+            raise NotAchievedException("Expected the values of the record: %s" % item)
+        self.assert_parameter_value("MIS_TOTAL", count)
+        write_item(old.command, old.param1, old.param2, old.param3, old.param4, old.x, old.y, old.z)
         self.wait_ready_to_arm()
         self.reboot_sitl()
         self.assert_parameter_value("MIS_TOTAL", count)
