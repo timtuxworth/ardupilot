@@ -443,8 +443,9 @@ public:
         // return a human-readable interpretation of the ID stored in this command
         const char *type() const;
 
-        // comparison operator. The wire altitude bits only change what is
-        // downloaded, so they do not make a different command
+        // comparison operator. The wire altitude bits, and a yaw which no
+        // vehicle flies, only change what is downloaded, so they do not
+        // make a different command
         bool operator ==(const Mission_Command &b) const;
         bool operator !=(const Mission_Command &b) const { return !operator==(b); }
 

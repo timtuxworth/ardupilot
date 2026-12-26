@@ -1401,15 +1401,69 @@ void AP_Mission::write_home_to_storage()
     }
 }
 
+#if AP_MISSION_EXTENSIONS_ENABLED
+// the type specific bits which only record how param4 was uploaded
+static uint8_t download_yaw_bits(uint16_t id)
+{
+    return (location_default_mask(id) & DEFAULT_PARAM4) | (id == MAV_CMD_NAV_LAND ? LAND_ZERO_YAW : 0);
+}
+
+// The extension of a command without the yaw which is kept for download only.
+// Such a yaw can be the only reason for an extension, so a command which has
+// none gets the values of its base record.
+static AP_Mission_Storage::Extension extension_without_yaw(const AP_Mission::Mission_Command &cmd)
+{
+    AP_Mission_Storage::Extension extension {};
+    if (cmd.has_extension) {
+        extension = cmd.extension;
+    }
+    switch (cmd.id) {
+    case MAV_CMD_NAV_WAYPOINT:
+        if (!cmd.has_extension) {
+#if APM_BUILD_TYPE(APM_BUILD_ArduPlane)
+            extension.param2 = LOWBYTE(cmd.p1);
+            extension.param3 = HIGHBYTE(cmd.p1);
+#else
+            extension.param1 = cmd.p1;
+#endif // APM_BUILD_TYPE(APM_BUILD_ArduPlane)
+        }
+        extension.param4 = 0;
+        break;
+    case MAV_CMD_NAV_LAND:
+    case MAV_CMD_NAV_TAKEOFF:
+        extension.param1 = cmd.precise_p1();
+        // param3 only says that there is a second block
+        extension.param3 = 0;
+        extension.param4 = 0;
+        break;
+    case MAV_CMD_NAV_LOITER_UNLIM:
+        extension.param1 = cmd.precise_p1();
+        extension.param3 = 0;
+        break;
+    case MAV_CMD_NAV_VTOL_TAKEOFF:
+    case MAV_CMD_NAV_VTOL_LAND:
+        extension.param3 = 0;
+        break;
+    }
+    return extension;
+}
+#endif // AP_MISSION_EXTENSIONS_ENABLED
+
 // Compares each field, because the padding between them is not set.
 bool AP_Mission::Mission_Command::operator ==(const Mission_Command &b) const
 {
-    if (index != b.index || id != b.id || p1 != b.p1 || type_specific_bits != b.type_specific_bits) {
+    if (index != b.index || id != b.id || p1 != b.p1) {
         return false;
     }
 #if AP_MISSION_EXTENSIONS_ENABLED
-    if (has_extension != b.has_extension ||
-        (has_extension && memcmp(&extension, &b.extension, sizeof(extension)) != 0)) {
+    const AP_Mission_Storage::Extension mine = extension_without_yaw(*this);
+    const AP_Mission_Storage::Extension other = extension_without_yaw(b);
+    if (((type_specific_bits ^ b.type_specific_bits) & ~download_yaw_bits(id)) != 0 ||
+        memcmp(&mine, &other, sizeof(mine)) != 0) {
+        return false;
+    }
+#else
+    if (type_specific_bits != b.type_specific_bits) {
         return false;
     }
 #endif // AP_MISSION_EXTENSIONS_ENABLED

@@ -215,6 +215,85 @@ TEST(MissionStorage, WireAltitudeDoesNotMakeADifferentCommand)
     EXPECT_TRUE(a != b);
 }
 
+static AP_Mission::Mission_Command command_from(uint16_t id, float p1, float p2, float p3, float p4)
+{
+    mavlink_mission_item_int_t item {};
+    item.command = id;
+    item.frame = MAV_FRAME_GLOBAL_RELATIVE_ALT;
+    item.param1 = p1;
+    item.param2 = p2;
+    item.param3 = p3;
+    item.param4 = p4;
+    if (AP_Mission::cmd_has_location(id)) {
+        item.x = -353629381;
+        item.y = 1491650857;
+        item.z = 10;
+    }
+    AP_Mission::Mission_Command cmd {};
+    EXPECT_EQ(AP_Mission::mavlink_int_to_mission_cmd(item, cmd), MAV_MISSION_ACCEPTED);
+    return cmd;
+}
+
+// a yaw which is only kept for download must not restart the current waypoint
+TEST(MissionStorage, DownloadOnlyYawDoesNotMakeADifferentCommand)
+{
+    const struct {
+        uint16_t id;
+        float p1;
+        float other_p1;
+        float p2;
+        float p3;
+    } cases[] {
+        {MAV_CMD_NAV_WAYPOINT, 5, 6, 0, 0},
+        {MAV_CMD_NAV_WAYPOINT, 5.5f, 5.75f, 12, 0},
+        {MAV_CMD_NAV_LOITER_UNLIM, 0, 0, 0, 60},
+        {MAV_CMD_NAV_LOITER_UNLIM, 0, 0, 0, 60.5f},
+        {MAV_CMD_NAV_TAKEOFF, 12, 13, 0, 0},
+        {MAV_CMD_NAV_TAKEOFF, 12.5f, 13, 0, 0},
+        {MAV_CMD_NAV_LAND, 14, 15, 0, 0},
+        {MAV_CMD_NAV_VTOL_TAKEOFF, 0, 0, 0, 0},
+        {MAV_CMD_NAV_VTOL_LAND, 0, 0, 0, 25},
+    };
+    for (const auto &c : cases) {
+        SCOPED_TRACE(c.id);
+        const auto north = command_from(c.id, c.p1, c.p2, c.p3, 0);
+        const auto east = command_from(c.id, c.p1, c.p2, c.p3, 90);
+        const auto other = command_from(c.id, c.p1, c.p2, c.p3, 45.5f);
+        const auto unset = command_from(c.id, c.p1, c.p2, c.p3, NAN);
+        EXPECT_TRUE(north == east);
+        EXPECT_TRUE(east == other);
+        EXPECT_TRUE(east == unset);
+        EXPECT_TRUE(north == unset);
+        if (c.p1 < c.other_p1) {
+            EXPECT_TRUE(east != command_from(c.id, c.other_p1, c.p2, c.p3, 90));
+            EXPECT_TRUE(north != command_from(c.id, c.other_p1, c.p2, c.p3, 90));
+        }
+    }
+    // the radius beside a yaw
+    EXPECT_TRUE(command_from(MAV_CMD_NAV_LOITER_UNLIM, 0, 0, 60, 90) !=
+                command_from(MAV_CMD_NAV_LOITER_UNLIM, 0, 0, 60.5f, 90));
+}
+
+// a param4 which a vehicle flies
+TEST(MissionStorage, FlownParam4MakesADifferentCommand)
+{
+    // the yaw of an attitude and the argument of a script
+    EXPECT_TRUE(command_from(MAV_CMD_NAV_ATTITUDE_TIME, 5, 0, 0, 10.25f) !=
+                command_from(MAV_CMD_NAV_ATTITUDE_TIME, 5, 0, 0, 10.5f));
+    EXPECT_TRUE(command_from(MAV_CMD_NAV_SCRIPT_TIME, 5, 10, 0, 1.25f) !=
+                command_from(MAV_CMD_NAV_SCRIPT_TIME, 5, 10, 0, 1.25001f));
+    // where to leave a loiter
+    EXPECT_TRUE(command_from(MAV_CMD_NAV_LOITER_TURNS, 2, 0, 60, 0) !=
+                command_from(MAV_CMD_NAV_LOITER_TURNS, 2, 0, 60, 1));
+    EXPECT_TRUE(command_from(MAV_CMD_NAV_LOITER_TIME, 20, 0, 60, 0) !=
+                command_from(MAV_CMD_NAV_LOITER_TIME, 20, 0, 60, 1));
+    EXPECT_TRUE(command_from(MAV_CMD_NAV_LOITER_TO_ALT, 0, 60, 0, 0) !=
+                command_from(MAV_CMD_NAV_LOITER_TO_ALT, 0, 60, 0, 1));
+    // the direction Plane turns in a deep stall landing
+    EXPECT_TRUE(command_from(MAV_CMD_NAV_LAND, 0, 0, 0, 90) !=
+                command_from(MAV_CMD_NAV_LAND, 0, 0, 0, -90));
+}
+
 // the bytes between the fields hold whatever was in memory before
 TEST(MissionStorage, PaddingDoesNotMakeADifferentCommand)
 {
