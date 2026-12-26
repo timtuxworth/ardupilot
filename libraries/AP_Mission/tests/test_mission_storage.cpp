@@ -424,9 +424,11 @@ TEST(MissionStorage, OutOfRangeValuesUseTheRecord)
         {MAV_CMD_DO_SET_RESUME_REPEAT_DIST, 70000, 0, 0, 0, 0, 4464},
         {MAV_CMD_NAV_ALTITUDE_WAIT, 100, 1, 256, 0, 0, 0},
         {MAV_CMD_DO_ENGINE_CONTROL, 1, 0, 656, 0, 0, 0},
+#if AP_EXTERNAL_BINDING_ENABLED
         {MAV_CMD_NAV_SCRIPT_TIME, 4, 256, 0, 0, 0, 0},
         {MAV_CMD_NAV_SCRIPT_TIME, 4.5f, 10, 0, 0, 0, 0},
         {MAV_CMD_NAV_SCRIPT_TIME, 4, 10, 0, 0, 40000, 0},
+#endif // AP_EXTERNAL_BINDING_ENABLED
         {MAV_CMD_NAV_ATTITUDE_TIME, 10, 181, 0, 0, 0, 0},
         {MAV_CMD_NAV_ATTITUDE_TIME, 10, 0, 91, 0, 0, 0},
         {MAV_CMD_NAV_ATTITUDE_TIME, 10, 0, 0, 361, 0, 0},
@@ -515,8 +517,10 @@ TEST(MissionStorage, FlownParam4MakesADifferentCommand)
     // the yaw of an attitude and the argument of a script
     EXPECT_TRUE(command_from(MAV_CMD_NAV_ATTITUDE_TIME, 5, 0, 0, 10.25f) !=
                 command_from(MAV_CMD_NAV_ATTITUDE_TIME, 5, 0, 0, 10.5f));
+#if AP_EXTERNAL_BINDING_ENABLED
     EXPECT_TRUE(command_from(MAV_CMD_NAV_SCRIPT_TIME, 5, 10, 0, 1.25f) !=
                 command_from(MAV_CMD_NAV_SCRIPT_TIME, 5, 10, 0, 1.25001f));
+#endif // AP_EXTERNAL_BINDING_ENABLED
     // where to leave a loiter
     EXPECT_TRUE(command_from(MAV_CMD_NAV_LOITER_TURNS, 2, 0, 60, 0) !=
                 command_from(MAV_CMD_NAV_LOITER_TURNS, 2, 0, 60, 1));
