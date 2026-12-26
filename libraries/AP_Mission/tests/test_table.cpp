@@ -536,6 +536,15 @@ TEST(MissionTable, InterruptedPrune)
             backend.arm(0, 0);
             Table again(backend);
             again.load(RECORDS_END);
+            // the search needs the entries in order
+            uint16_t previous = 0;
+            for (uint16_t slot = 0; slot < again.entries() && !torn; slot++) {
+                uint16_t item_block;
+                memcpy(&item_block, &backend.bytes[SIZE - 8 - (slot + 1U) * 12U], 2);
+                const uint16_t key = (item_block << 1) | (item_block >> 15);
+                EXPECT_GE(key, previous) << "write " << k << " slot " << slot;
+                previous = key;
+            }
             for (uint16_t item = 1; item <= 12; item++) {
                 const Value v = make_value(item, 1 + (item & 1));
                 const bool removed = item == 3 || item == 4 || item == 8;
