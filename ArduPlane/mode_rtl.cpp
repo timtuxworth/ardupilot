@@ -108,8 +108,7 @@ void ModeRTL::navigate()
             plane.reached_loiter_target() && 
             labs(plane.calc_altitude_error_cm()) < 1000)) {
                 // we've reached the RTL point, see if we have a landing sequence
-                // wait for the index rather than report a failure on every update
-                if (plane.have_position && !plane.mission.index_pending() && plane.mission.jump_to_landing_sequence(plane.current_loc)) {
+                if (plane.have_position && plane.mission.jump_to_landing_sequence(plane.current_loc)) {
                     // switch from RTL -> AUTO
                     plane.mission.set_force_resume(true);
                     if (plane.set_mode(plane.mode_auto, ModeReason::RTL_COMPLETE_SWITCHING_TO_FIXEDWING_AUTOLAND)) {
@@ -121,13 +120,11 @@ void ModeRTL::navigate()
                 }
 
                 // prevent running the expensive jump_to_landing_sequence
-                // on every loop, unless the mission is still being indexed
-                if (!plane.mission.index_pending()) {
-                    plane.auto_state.checked_for_autoland = true;
-                }
+                // on every loop
+                plane.auto_state.checked_for_autoland = true;
 
         } else if (plane.g.rtl_autoland == RtlAutoland::DO_RETURN_PATH_START) {
-            if (plane.have_position && !plane.mission.index_pending() && plane.mission.jump_to_closest_mission_leg(plane.current_loc)) {
+            if (plane.have_position && plane.mission.jump_to_closest_mission_leg(plane.current_loc)) {
                 plane.mission.set_force_resume(true);
                 if (plane.set_mode(plane.mode_auto, ModeReason::RTL_COMPLETE_SWITCHING_TO_FIXEDWING_AUTOLAND)) {
                     // return here so we don't change the radius and don't run the rtl update_loiter()
@@ -136,9 +133,7 @@ void ModeRTL::navigate()
                 // mode change failed, revert force resume flag
                 plane.mission.set_force_resume(false);
             }
-            if (!plane.mission.index_pending()) {
-                plane.auto_state.checked_for_autoland = true;
-            }
+            plane.auto_state.checked_for_autoland = true;
         }
     }
 }
