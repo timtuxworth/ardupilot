@@ -412,7 +412,6 @@ void StorageAccess::flush_file(void)
     if (now_ms - file->last_clean_ms < 1000U) {
         return;
     }
-    WITH_SEMAPHORE(file->sem);
 
     if (StorageManager::last_io_failed &&
         now_ms - file->last_io_fail_ms < 2000U) {
@@ -420,18 +419,33 @@ void StorageAccess::flush_file(void)
         return;
     }
 
-    // write out 1k at a time
+    // Write out 1k at a time. The semaphore is not held during file IO as the
+    // main thread needs it in write_block(). The block is marked clean before
+    // it is written, so a change made during the write marks it dirty again
+    uint8_t b;
+    {
+        WITH_SEMAPHORE(file->sem);
+        b = __builtin_ffsll(file->dirty_mask) - 1;
+        file->dirty_mask &= ~(1ULL<<b);
+    }
+
     bool io_fail = false;
-    const int b = __builtin_ffsll(file->dirty_mask);
-    const uint32_t ofs = (b-1)*1024;
+    const uint32_t ofs = b*1024U;
     const uint32_t len = MIN(1024U, file->bufsize-ofs);
     if (AP::FS().lseek(file->fd, ofs, SEEK_SET) != int32_t(ofs) ||
         AP::FS().write(file->fd, &file->buffer[ofs], len) != int32_t(len)) {
         io_fail = true;
-    } else {
-        file->dirty_mask &= ~(1ULL<<(b-1));
     }
-    if (file->dirty_mask == 0) {
+
+    bool all_clean;
+    {
+        WITH_SEMAPHORE(file->sem);
+        if (io_fail) {
+            file->dirty_mask |= 1ULL<<b;
+        }
+        all_clean = file->dirty_mask == 0;
+    }
+    if (all_clean) {
         file->last_clean_ms = now_ms;
         if (AP::FS().fsync(file->fd) != 0) {
             io_fail = true;
