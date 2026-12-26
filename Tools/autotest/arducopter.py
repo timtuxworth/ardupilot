@@ -8287,6 +8287,29 @@ class AutoTestCopter(vehicle_test_suite.TestSuite):
         self.context_pop()
         path.unlink()
 
+    def UnreadableMissionItem(self):
+        '''a search which finds nothing says so, even if an item cannot be read'''
+        m = mavutil.mavlink
+        pathlib.Path("mission.stg").unlink(missing_ok=True)
+        self.context_push()
+        self.set_parameter("BRD_SD_MISSION", 64)
+        self.reboot_sitl()
+        self.upload_simple_relhome_mission([
+            (m.MAV_CMD_NAV_TAKEOFF, 0, 0, 20),
+            (m.MAV_CMD_NAV_WAYPOINT, 20, 0, 20),
+            (m.MAV_CMD_NAV_WAYPOINT, 40, 0, 20),
+        ])
+        self.delay_sim_time(5, "for the file to be written")
+        self.damage_mission_item(3)
+        self.assert_prearm_failure("Mission item 3 unreadable", other_prearm_failures_fatal=False)
+        self.context_collect('STATUSTEXT')
+        self.run_cmd(m.MAV_CMD_DO_LAND_START, want_result=m.MAV_RESULT_FAILED)
+        self.wait_statustext("AUTO RTL failed: No landing", check_context=True)
+        self.run_cmd(m.MAV_CMD_DO_RETURN_PATH_START, want_result=m.MAV_RESULT_FAILED)
+        self.wait_statustext("AUTO RTL failed: No return", check_context=True)
+        self.context_pop()
+        self.reboot_sitl()
+
     def MissionIndexValidity(self):
         '''Confirm that attempting to select an invalid mission item is rejected.'''
 
@@ -24629,6 +24652,7 @@ class AutoTestCopter(vehicle_test_suite.TestSuite):
             self.ScriptMountDriver,
             self.CircleManualControlEntryRight,
             self.CirclePilotRadiusZero,
+            self.UnreadableMissionItem,
             self.MissionIndexValidity,
             self.SDCardStorageSmallerThanInternal,
             self.MAV_CMD_DO_SET_MISSION_CURRENT_no_nav_command,

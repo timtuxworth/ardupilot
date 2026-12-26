@@ -7,6 +7,7 @@ AP_FLAKE8_CLEAN
 import math
 import operator
 import os
+import pathlib
 import re
 import signal
 import struct
@@ -8342,6 +8343,52 @@ return update()
         self.wait_mode('AUTO', timeout=30)
         self.wait_current_waypoint(count + 2)
         self.disarm_vehicle(force=True)
+
+    def UnreadableMissionItem(self):
+        '''an item which cannot be read does not stop the search for a landing sequence, or make it appear unfinished'''
+        m = mavutil.mavlink
+        pathlib.Path("mission.stg").unlink(missing_ok=True)
+        self.context_push()
+        self.set_parameters({
+            "BRD_SD_MISSION": 64,
+            "RTL_AUTOLAND": 2,  # land at the DO_LAND_START straight away
+        })
+        self.reboot_sitl()
+        self.upload_simple_relhome_mission([
+            (m.MAV_CMD_NAV_TAKEOFF, 0, 0, 30),
+            (m.MAV_CMD_NAV_LOITER_UNLIM, 0, 0, 30),
+            (m.MAV_CMD_NAV_WAYPOINT, 50, 0, 30),
+            (m.MAV_CMD_DO_LAND_START, 300, 0, 30),
+            (m.MAV_CMD_NAV_WAYPOINT, 300, 0, 30),
+            (m.MAV_CMD_NAV_LAND, 0, 0, 0),
+        ])
+        self.delay_sim_time(5, "for the file to be written")
+        self.damage_mission_item(3)
+        self.assert_prearm_failure("Mission item 3 unreadable", other_prearm_failures_fatal=False)
+        self.change_mode('AUTO')
+        self.wait_ready_to_arm(check_prearm_bit=False)
+        self.arm_vehicle(force=True)
+        self.wait_current_waypoint(2)
+        self.change_mode('RTL')
+        self.wait_mode('AUTO', timeout=30)
+        self.wait_current_waypoint(5)
+        self.disarm_vehicle(force=True)
+
+        # there is no return path, and that is known
+        self.change_mode('MANUAL')
+        self.run_cmd(m.MAV_CMD_DO_RETURN_PATH_START, want_result=m.MAV_RESULT_FAILED)
+        self.reboot_sitl()
+        self.upload_simple_relhome_mission([
+            (m.MAV_CMD_NAV_TAKEOFF, 0, 0, 30),
+            (m.MAV_CMD_NAV_WAYPOINT, 50, 0, 30),
+            (m.MAV_CMD_NAV_WAYPOINT, 300, 0, 30),
+        ])
+        self.delay_sim_time(5, "for the file to be written")
+        self.damage_mission_item(3)
+        self.assert_prearm_failure("Mission item 3 unreadable", other_prearm_failures_fatal=False)
+        self.run_cmd(m.MAV_CMD_DO_LAND_START, want_result=m.MAV_RESULT_FAILED)
+        self.context_pop()
+        self.reboot_sitl()
 
     def MissionSearchWhileIndexing(self):
         '''a landing sequence search made while a replaced mission is being indexed finds it'''
@@ -17945,6 +17992,7 @@ return update, 200
             self.MissionManyLandStarts,
             self.MissionIndexFollowsEdits,
             self.RTLWhileMissionIndexing,
+            self.UnreadableMissionItem,
             self.MissionSearchWhileIndexing,
             self.SDCardWPTest,
             self.SagetechMXS,

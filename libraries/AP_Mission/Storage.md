@@ -124,14 +124,11 @@ index.
 The build runs from a 20 Hz scheduler task in `AP_Vehicle`. It uses a few
 hundred bytes of RAM and nothing in storage.
 
-An RTL or return-path request made before the index is complete is
-retried. Plane RTL does not record the landing sequence check as done
-while the index is pending, so it switches to the landing sequence or
-return path on the loop after the index completes. The MAVLink commands
-DO_LAND_START and DO_RETURN_PATH_START answer temporarily rejected while
-pending, and Copter's AUTO RTL entry, which is attempted once, reports
-that the mission is being indexed instead of that no landing sequence was
-found.
+Flight code does not wait for the index. The searches for a landing
+sequence or return path scan the mission while it is incomplete, or when an
+item cannot be read. Plane RTL therefore searches once, as before, and
+DO_LAND_START, DO_RETURN_PATH_START and Copter's AUTO RTL report that
+nothing was found only after a complete search.
 
 ## Command extensions
 
