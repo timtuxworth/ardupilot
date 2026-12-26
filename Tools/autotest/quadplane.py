@@ -500,6 +500,20 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
         """Recover before entering the VTOL approach when the RTL orbit exceeds the fence."""
         self.fence_rtl_before_qrtl(2, 'parameter', qrtl_mode=2, fence_radius=200, rtl_radius=300)
 
+    def FenceRTLMode1OrbitFallback(self):
+        """Fall back to QRTL when a mode 1 inward leg stays outside a tight fence."""
+        self.start_rtl_orbit_outside_tight_fence(fence_radius=30)
+        self.set_parameter('Q_RTL_MODE', 1)
+        self.delay_sim_time(15, reason='give fixed-wing fence recovery time before fallback')
+        self.assert_mode_is('RTL')
+        self.wait_message_field_values('FENCE_STATUS', {'breach_status': 1}, timeout=5)
+        self.wait_mode('QRTL', timeout=120)
+        if self.poll_message('FENCE_STATUS', quiet=True).breach_status == 0:
+            raise NotAchievedException('Expected the mode 1 fallback to occur outside the fence')
+        self.wait_sensor_state(mavutil.mavlink.MAV_SYS_STATUS_GEOFENCE,
+                               present=True, enabled=True, healthy=True, timeout=120)
+        self.wait_disarmed(timeout=180)
+
     def FenceRTLVtolApproachStalledRecovery(self):
         """Start the VTOL approach if fixed-wing recovery cannot get inside the fence."""
         self.start_rtl_orbit_outside_tight_fence()
@@ -532,10 +546,10 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
                                present=True, enabled=True, healthy=True, timeout=120)
         self.wait_disarmed(timeout=180)
 
-    def start_rtl_orbit_outside_tight_fence(self):
+    def start_rtl_orbit_outside_tight_fence(self, fence_radius=50):
         self.set_parameters({
             'FENCE_TYPE': 2,
-            'FENCE_RADIUS': 50,
+            'FENCE_RADIUS': fence_radius,
             'FENCE_ACTION': 1,
             'FENCE_ENABLE': 0,
             'Q_RTL_MODE': 0,
@@ -5062,6 +5076,7 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
             self.TestLogDownload,
             self.FenceRTLBeforeQRTL,
             self.FenceRTLMode1StalledRecovery,
+            self.FenceRTLMode1OrbitFallback,
             self.FenceRTLVtolApproach,
             self.FenceRTLVtolApproachStalledRecovery,
             self.FenceRTLApproachTimerReset,
