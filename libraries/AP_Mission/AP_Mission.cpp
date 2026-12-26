@@ -475,6 +475,7 @@ bool AP_Mission::clear()
 void AP_Mission::truncate(uint16_t index)
 {
     WITH_SEMAPHORE(_rsem);
+    reset_inexact_report();
     // the start of an upload replaces a format this firmware does not know
     if (_unknown_format && !reinitialise_storage()) {
         return;
@@ -1339,7 +1340,12 @@ bool AP_Mission::write_cmd_to_storage(uint16_t index, const Mission_Command& cmd
     if (wide_location) {
         extension = cmd.p1 != 0 ? &wide_param : nullptr;
     }
-    const bool stored = _storage.store(index, record, _cmd_total.get(), extension, wide_location, replacing_rest);
+    bool inexact = false;
+    const bool stored = _storage.store(index, record, _cmd_total.get(), extension, inexact, wide_location, replacing_rest);
+    if (inexact && !_inexact_reported) {
+        _inexact_reported = true;
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Mission: some exact values were not stored");
+    }
 #else
     const bool stored = !wide_location && _storage.write(index, record);
 #endif

@@ -34,6 +34,11 @@ void AP_Mission_Storage::Record::pack_location16(uint16_t command, uint16_t para
     }
 }
 
+bool AP_Mission_Storage::Record::needs_extension() const
+{
+    return bytes[0] == 1 && AP_Mission::cmd_has_location(id()) && (bytes[3] & REQUIRED_P1) != 0;
+}
+
 bool AP_Mission_Storage::Record::unpack_location16(uint16_t &param, uint8_t *location, const Extension *extension) const
 {
     if (bytes[0] != 1 || id() < 256 || ((bytes[3] & REQUIRED_P1) != 0) != (extension != nullptr)) {

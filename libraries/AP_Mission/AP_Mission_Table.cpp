@@ -197,6 +197,16 @@ bool AP_Mission_Table::fits(uint16_t item, uint8_t blocks, uint32_t records_end)
     return total <= 0xFFFF && records_end + TRAILER_SIZE + uint32_t(ENTRY_SIZE) * total <= area_size();
 }
 
+bool AP_Mission_Table::last_item(uint16_t &item) const
+{
+    Entry entry;
+    if (_unreadable || _entries == 0 || !read_slot(_entries - 1U, entry)) {
+        return false;
+    }
+    item = entry.item();
+    return true;
+}
+
 // Move the later slots down one, then drop the last. The entries a reader
 // sees stay in order, with a duplicate until the count is written.
 bool AP_Mission_Table::remove_slot(uint16_t slot)

@@ -80,12 +80,15 @@ static bool same_record(AP_Mission_Storage &storage, uint32_t index, const Recor
     return storage.read(index, actual) && memcmp(actual.bytes, expected.bytes, sizeof(actual.bytes)) == 0;
 }
 
+// set by store() when exact values were not kept
+static bool inexact;
+
 TEST(MissionStorage, WideMarkerPrecedesRecord)
 {
     AP_Mission_Storage storage {};
     ASSERT_TRUE(storage.set_version(AP_MISSION_EEPROM_VERSION));
     const Record wide = wide_record();
-    ASSERT_TRUE(storage.store(1, wide, 1, nullptr, true));
+    ASSERT_TRUE(storage.store(1, wide, 1, nullptr, inexact, true));
     EXPECT_TRUE(same_record(storage, 1, wide));
     uint32_t version = 0;
     ASSERT_TRUE(storage.read_version(version));
@@ -102,7 +105,7 @@ TEST(MissionStorage, NoMarkerWhenTheExtensionDoesNotFit)
     ASSERT_TRUE(storage.set_version(AP_MISSION_EEPROM_VERSION));
     const Extension extension {1, 0, 0, 0};
     const uint16_t full = storage.capacity();
-    EXPECT_FALSE(storage.store(full, wide_record(), full, &extension, true));
+    EXPECT_FALSE(storage.store(full, wide_record(), full, &extension, inexact, true));
     EXPECT_FALSE(storage.wide_marked());
 }
 
@@ -130,10 +133,15 @@ TEST(MissionStorage, SpaceOfLaterItemsIsOnlyTakenWhenTheyAreReplaced)
     // fill the table from the last item backwards, until nothing more fits
     const uint16_t count = storage.capacity() / 2;
     for (uint16_t i = 1; i < count; i++) {
-        ASSERT_TRUE(storage.store(i, waypoint_record(7), count, nullptr));
+        ASSERT_TRUE(storage.store(i, waypoint_record(7), count, nullptr, inexact));
     }
     uint16_t first = count - 1U;
-    while (first > 1 && storage.store(first, waypoint_record(7), count, &extension)) {
+    inexact = false;
+    while (first > 1) {
+        ASSERT_TRUE(storage.store(first, waypoint_record(7), count, &extension, inexact));
+        if (inexact) {
+            break;
+        }
         first--;
     }
     ASSERT_GT(first, 1);
@@ -141,20 +149,115 @@ TEST(MissionStorage, SpaceOfLaterItemsIsOnlyTakenWhenTheyAreReplaced)
     ASSERT_TRUE(has_extension(storage, count - 1U, 7));
 
     // a single item does not take the space of the others
-    EXPECT_FALSE(storage.store(1, waypoint_record(7), count, &extension));
+    EXPECT_FALSE(has_extension(storage, first, 7));
+    inexact = false;
+    EXPECT_TRUE(storage.store(1, waypoint_record(7), count, &extension, inexact));
+    EXPECT_TRUE(inexact);
+    EXPECT_FALSE(has_extension(storage, 1, 7));
     EXPECT_TRUE(has_extension(storage, first + 1U, 7));
     EXPECT_TRUE(has_extension(storage, count - 1U, 7));
 
     // an item which needs no space leaves them alone
-    EXPECT_TRUE(storage.store(1, waypoint_record(7), count, nullptr, false, true));
+    EXPECT_TRUE(storage.store(1, waypoint_record(7), count, nullptr, inexact, false, true));
     EXPECT_TRUE(has_extension(storage, first + 1U, 7));
     EXPECT_TRUE(has_extension(storage, count - 1U, 7));
 
     // an item of a whole new mission can take it
-    EXPECT_TRUE(storage.store(1, waypoint_record(7), count, &extension, false, true));
+    inexact = false;
+    EXPECT_TRUE(storage.store(1, waypoint_record(7), count, &extension, inexact, false, true));
+    EXPECT_FALSE(inexact);
     EXPECT_TRUE(has_extension(storage, 1, 7));
     EXPECT_FALSE(has_extension(storage, count - 1U, 7));
     ASSERT_TRUE(storage.erase_extensions());
+}
+
+TEST(MissionStorage, RecordsTakeTheSpaceOfExtensions)
+{
+    AP_Mission_Storage storage {};
+    ASSERT_TRUE(storage.set_version(AP_MISSION_EEPROM_VERSION));
+    ASSERT_TRUE(storage.erase_extensions());
+    const Extension extension {1.5f, 2, 3, 4};
+    const uint16_t full = storage.capacity();
+    uint16_t exact = 0;
+    inexact = false;
+    for (uint16_t i = 1; i < full; i++) {
+        ASSERT_TRUE(storage.store(i, waypoint_record(7), i, &extension, inexact)) << i;
+        ASSERT_TRUE(same_record(storage, i, waypoint_record(7))) << i;
+        if (i == full / 3) {
+            // everything still fits
+            EXPECT_FALSE(inexact);
+            EXPECT_TRUE(has_extension(storage, i, 7));
+        }
+        if (i == full * 2 / 3) {
+            // the first items keep their values, without a gap
+            EXPECT_TRUE(inexact);
+            while (has_extension(storage, exact + 1U, 7)) {
+                exact++;
+            }
+            EXPECT_GT(exact, 10);
+            for (uint16_t j = exact + 1U; j <= i; j++) {
+                ASSERT_FALSE(has_extension(storage, j, 7)) << j;
+            }
+        }
+    }
+    // no item has an extension now, and all have their records
+    for (uint16_t i = 1; i < full; i++) {
+        ASSERT_TRUE(same_record(storage, i, waypoint_record(7))) << i;
+        ASSERT_FALSE(has_extension(storage, i, 7)) << i;
+    }
+    ASSERT_TRUE(storage.erase_extensions());
+}
+
+TEST(MissionStorage, NoStaleExtensionWhenANewOneDoesNotFit)
+{
+    AP_Mission_Storage storage {};
+    ASSERT_TRUE(storage.set_version(AP_MISSION_EEPROM_VERSION));
+    ASSERT_TRUE(storage.erase_extensions());
+    // one block for item 1, then no room for a second
+    Record land {};
+    land.pack(MAV_CMD_NAV_LAND, 12, location);
+    const Extension one {12.5f, 0, 0, 0};
+    const Extension two {12.5f, 1, 3, 4};
+    const uint16_t count = storage.capacity() - 1U;
+    ASSERT_TRUE(storage.store(1, land, count, &one, inexact));
+    Extension read;
+    bool found = false;
+    ASSERT_TRUE(storage.read_extension(1, land, read, found));
+    ASSERT_TRUE(found);
+    inexact = false;
+    ASSERT_TRUE(storage.store(1, land, count, &two, inexact));
+    EXPECT_TRUE(inexact);
+    ASSERT_TRUE(storage.read_extension(1, land, read, found));
+    EXPECT_FALSE(found);
+    ASSERT_TRUE(storage.erase_extensions());
+}
+
+// an extension without which its record cannot be read is never dropped
+TEST(MissionStorage, RequiredExtensionIsKept)
+{
+    AP_Mission_Storage storage {};
+    ASSERT_TRUE(storage.set_version(AP_MISSION_EEPROM_VERSION));
+    ASSERT_TRUE(storage.erase_extensions());
+    Record wide {};
+    wide.pack_location16(MAV_CMD_CONDITION_GATE, 9, location);
+    ASSERT_TRUE(wide.needs_extension());
+    ASSERT_FALSE(wide_record().needs_extension());
+    ASSERT_FALSE(waypoint_record(0xFFFF).needs_extension());
+    const Extension p1 {9, 0, 0, 0};
+    ASSERT_TRUE(storage.store(1, wide, 1, &p1, inexact, true));
+    const uint16_t full = storage.capacity();
+    uint16_t i = 2;
+    while (i < full && storage.store(i, waypoint_record(7), i, nullptr, inexact)) {
+        i++;
+    }
+    EXPECT_LT(i, full);
+    EXPECT_GE(i, full - 3U);
+    Extension read;
+    bool found = false;
+    ASSERT_TRUE(storage.read_extension(1, wide, read, found));
+    EXPECT_TRUE(found);
+    ASSERT_TRUE(storage.erase_extensions());
+    ASSERT_TRUE(storage.set_version(AP_MISSION_EEPROM_VERSION));
 }
 
 TEST(MissionStorage, SameRecordWithoutItsExtension)
@@ -163,9 +266,9 @@ TEST(MissionStorage, SameRecordWithoutItsExtension)
     ASSERT_TRUE(storage.set_version(AP_MISSION_EEPROM_VERSION));
     ASSERT_TRUE(storage.erase_extensions());
     const Extension extension {1.5f, 2, 3, 4};
-    ASSERT_TRUE(storage.store(1, waypoint_record(7), 1, &extension));
+    ASSERT_TRUE(storage.store(1, waypoint_record(7), 1, &extension, inexact));
     ASSERT_TRUE(has_extension(storage, 1, 7));
-    ASSERT_TRUE(storage.store(1, waypoint_record(7), 2, nullptr, false, true));
+    ASSERT_TRUE(storage.store(1, waypoint_record(7), 2, nullptr, inexact, false, true));
     EXPECT_FALSE(has_extension(storage, 1, 7));
 }
 
@@ -177,7 +280,7 @@ TEST(MissionStorage, NoWideRecordWithoutMarker)
     Record before {};
     before.pack(MAV_CMD_NAV_WAYPOINT, 7, location);
     ASSERT_TRUE(storage.write(1, before));
-    EXPECT_FALSE(storage.store(1, wide_record(), 1, nullptr, true));
+    EXPECT_FALSE(storage.store(1, wide_record(), 1, nullptr, inexact, true));
     EXPECT_FALSE(storage.write(1, wide_record(), true));
     EXPECT_TRUE(same_record(storage, 1, before));
     uint32_t version = 0;
@@ -191,7 +294,7 @@ TEST(MissionStorage, OrdinaryRecordKeepsLegacyVersion)
     ASSERT_TRUE(storage.set_version(AP_MISSION_EEPROM_VERSION));
     Record record {};
     record.pack(MAV_CMD_NAV_WAYPOINT, 7, location);
-    ASSERT_TRUE(storage.store(1, record, 1, nullptr));
+    ASSERT_TRUE(storage.store(1, record, 1, nullptr, inexact));
     EXPECT_FALSE(storage.wide_marked());
     uint32_t version = 0;
     ASSERT_TRUE(storage.read_version(version));

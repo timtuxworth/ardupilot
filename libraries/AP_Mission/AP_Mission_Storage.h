@@ -44,6 +44,8 @@ public:
         bool extended() const { return bytes[0] <= 1; }
         uint16_t id() const { return extended() ? get16(1) : bytes[0]; }
         uint16_t p1() const { return get16(extended() ? 3 : 1); }
+        // true if the record cannot be read without its extension
+        bool needs_extension() const;
         void pack(uint16_t command, uint16_t param, const uint8_t *content);
         // A wide location uses the usual 16-bit ID but no inline p1.
         void pack_location16(uint16_t command, uint16_t param, const uint8_t *location);
@@ -87,15 +89,21 @@ public:
 #if AP_MISSION_EXTENSIONS_ENABLED
     void load_extensions(uint16_t count);
     bool read_extension(uint16_t index, const Record &record, Extension &extension, bool &found) const;
+    // Records come before extensions. The extensions of the last items are
+    // dropped if a new record needs their space, and a record whose own
+    // extension does not fit is stored without it; inexact is then set.
     // replacing_rest: every later record is about to be replaced as well, so
-    // their extensions are dropped if this one needs the space
-    bool store(uint16_t index, const Record &record, uint16_t count, const Extension *extension, bool wide = false, bool replacing_rest = false);
+    // their extensions are dropped if this one's needs the space
+    bool store(uint16_t index, const Record &record, uint16_t count, const Extension *extension, bool &inexact, bool wide = false, bool replacing_rest = false);
     void truncate(uint16_t count);
     bool erase_extensions() { return table.erase(); }
 
 private:
     static_assert(sizeof(Extension) == 2 * AP_Mission_Table::BLOCK_BYTES, "extension must fit two blocks");
     uint32_t size_bytes() const;
+    // drop extensions, from the last item down to the one after keep, until
+    // the item at index can have this many blocks
+    bool make_room(uint16_t index, uint8_t blocks, uint32_t records_end, uint16_t keep, bool &dropped);
     bool tail_write(uint32_t distance, const void *data, uint32_t len);
 #endif
 

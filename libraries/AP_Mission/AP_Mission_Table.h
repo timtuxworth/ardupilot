@@ -98,6 +98,9 @@ public:
     // for the records, which end at records_end. False on a failed read
     bool fits(uint16_t item, uint8_t blocks, uint32_t records_end) const;
 
+    // the last item with an entry. False if there is none or it cannot be read
+    bool last_item(uint16_t &item) const;
+
     // set the entry for an item, replacing any it has. record is the
     // record as it is now stored. Nothing is changed if it does not fit
     bool set(uint16_t item, const uint8_t *record, const uint8_t *data, uint8_t blocks, uint32_t records_end);

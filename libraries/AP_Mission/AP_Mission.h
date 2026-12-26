@@ -631,6 +631,14 @@ public:
     }
 
 
+    /// reset_inexact_report - a warning is sent the first time that exact values are not kept.
+    ///     Uploads call this so that there is at most one for each of them
+    void reset_inexact_report() {
+#if AP_MISSION_EXTENSIONS_ENABLED
+        _inexact_reported = false;
+#endif // AP_MISSION_EXTENSIONS_ENABLED
+    }
+
     /// num_commands_max - returns maximum number of commands that can be stored
     uint16_t num_commands_max() const {
         // a clear or a whole new mission may reinitialise storage of an unknown format
@@ -1150,6 +1158,9 @@ private:
 
     // maximum number of commands that will fit in storage
     uint16_t _commands_max;
+#if AP_MISSION_EXTENSIONS_ENABLED
+    bool _inexact_reported;  // see reset_inexact_report()
+#endif // AP_MISSION_EXTENSIONS_ENABLED
 
     bool _unknown_format;
 

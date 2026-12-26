@@ -58,6 +58,7 @@ bool MissionItemProtocol_Waypoints::clear_all_items()
 MAV_MISSION_RESULT MissionItemProtocol_Waypoints::complete(const GCS_MAVLINK &_link)
 {
     _link.send_text(MAV_SEVERITY_INFO, "Flight plan received");
+    mission.reset_inexact_report();
 #if HAL_LOGGING_ENABLED
     AP::logger().Write_EntireMission();
 #endif
@@ -125,6 +126,7 @@ MAV_MISSION_RESULT MissionItemProtocol_Waypoints::replace_item(const mavlink_mis
 void MissionItemProtocol_Waypoints::timeout()
 {
     link->send_text(MAV_SEVERITY_WARNING, "Mission upload timeout");
+    mission.reset_inexact_report();
 }
 
 void MissionItemProtocol_Waypoints::truncate(const mavlink_mission_count_t &packet)

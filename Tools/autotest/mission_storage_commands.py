@@ -5,6 +5,7 @@
 import argparse
 import functools
 import math
+import os
 import struct
 import tempfile
 import time
@@ -13,6 +14,7 @@ from pathlib import Path
 
 from mission_storage_compat import boot as start_sitl
 from mission_storage_compat import receive
+from pymavlink import mavftp
 from pymavlink import mavutil
 
 M = mavutil.mavlink
@@ -340,6 +342,107 @@ def cancelled(old, new, sd_kb, instance):
     print("Cancelled upload checks passed")
 
 
+def ftp_upload(link, items):
+    """Upload a whole mission as a file."""
+    data = struct.pack("<5H", 0x763D, M.MAV_MISSION_TYPE_MISSION, 0, 0, len(items))
+    for seq, (cmd, p1, p2, p3, p4, x, y, z) in enumerate(items):
+        data += struct.pack("<4f2if2H6B", p1, p2, p3, p4, x, y, z, seq, cmd, 1, 1,
+                            M.MAV_FRAME_GLOBAL_RELATIVE_ALT, 0, 1, M.MAV_MISSION_TYPE_MISSION)
+    with tempfile.TemporaryDirectory() as directory:
+        path = os.path.join(directory, "mission.dat")
+        Path(path).write_bytes(data)
+        ftp = mavftp.MAVFTP(link, 1, 1)
+        ftp.cmd_put([path, "@MISSION/mission.dat"])
+        ret = ftp.process_ftp_reply("CreateFile", timeout=60)
+        if ret.error_code != mavftp.FtpError.Success:
+            raise RuntimeError("File upload failed: %s" % ret.error_code)
+
+
+def inexact_warnings(link, action):
+    """Count the warnings during an action that exact values were not stored."""
+    texts = []
+
+    def hook(_, msg):
+        if msg.get_type() == "STATUSTEXT":
+            texts.append(msg.text)
+
+    link.message_hooks.append(hook)
+    action()
+    link.recv_match(type="NONE", blocking=True, timeout=2)
+    link.message_hooks.remove(hook)
+    return texts.count("Mission: some exact values were not stored")
+
+
+def full(old, new, instance):
+    """Extensions do not reduce the number of items, and what they cannot keep is as before."""
+    boot = functools.partial(start_sitl, instance=instance)
+
+    def precise(i):
+        return (16, 1.75, 5.25, 7.75, 90.125, LOC[0] + i, LOC[1], 100.0)
+
+    with tempfile.TemporaryDirectory() as directory:
+        with boot(old, directory) as link:
+            link.mav.mission_count_send(1, 1, 2000)
+            if receive(link, "MISSION_ACK").type != M.MAV_MISSION_NO_SPACE:
+                raise RuntimeError("Expected no space")
+            capacity = 654
+            mission = [HOME] + [precise(i) for i in range(capacity - 1)]
+            upload(link, mission)
+            legacy = fetch(link)
+        with boot(new, directory) as link:
+            # stored by unmodified firmware
+            check(link, legacy)
+        for route in upload, ftp_upload:
+            with tempfile.TemporaryDirectory() as fresh:
+                with boot(new, fresh) as link:
+                    if inexact_warnings(link, lambda: route(link, mission)) != 1:
+                        raise RuntimeError("Expected one warning")
+                    check(link, legacy)
+                    # over a mission with a full table
+                    part = mission[:350]
+                    route(link, part)
+                    actual = fetch(link)
+                    kept = sum(a == b for a, b in zip(actual[1:], part[1:]))
+                    if not 100 < kept < 349 or actual[1:] != part[1:kept + 1] + legacy[kept + 1:350]:
+                        raise RuntimeError("Expected the first items to be exact")
+                    route(link, mission)
+                    check(link, legacy)
+                    # a short mission is exact again
+                    if inexact_warnings(link, lambda: route(link, mission[:100])) != 0:
+                        raise RuntimeError("Unexpected warning")
+                    check(link, mission[:100])
+                with boot(new, fresh) as link:
+                    check(link, mission[:100])
+    # a single item, then more items, with a full table
+    with tempfile.TemporaryDirectory() as directory:
+        with boot(new, directory) as link:
+            upload(link, mission[:350])
+            before = fetch(link)
+            kept = sum(a == b for a, b in zip(before[1:], mission[1:350]))
+            last = before[349]
+            item = (16, 2.75, 6.25, 8.75, 45.125, *last[5:])
+            write_item(link, 349, item)
+            actual = fetch(link)
+            if actual[:349] != before[:349] or actual[349] != (16, 0, 6, 8, 0, *last[5:]):
+                raise RuntimeError("A single item changed others: %s" % (actual[349],))
+            # item 1 has an extension already
+            write_item(link, 1, item)
+            if fetch(link)[1] != item:
+                raise RuntimeError("Item 1 is not exact")
+            print("%u of 349 items were exact" % kept)
+    print("Full mission checks passed")
+
+
+def write_item(link, seq, item):
+    link.mav.mission_write_partial_list_send(1, 1, seq, seq)
+    receive(link, ["MISSION_REQUEST", "MISSION_REQUEST_INT"])
+    cmd, *fields = item
+    link.mav.mission_item_int_send(1, 1, seq, M.MAV_FRAME_GLOBAL_RELATIVE_ALT, cmd, 0, 1, *fields)
+    ack = receive(link, "MISSION_ACK")
+    if ack.type != M.MAV_MISSION_ACCEPTED:
+        raise RuntimeError(ack)
+
+
 def exercise(old, new, sd_kb, instance):
     boot = functools.partial(start_sitl, instance=instance)
     with tempfile.TemporaryDirectory() as directory:
@@ -382,7 +485,8 @@ if __name__ == "__main__":
     parser.add_argument("--storage", type=int, choices=(0, 64), default=0)
     parser.add_argument("--instance", type=int, default=78)
     parser.add_argument("--mode", default="all",
-                        choices=("all", "precision", "wide", "unsupported", "unknown", "altitude", "overwrite", "cancel"),
+                        choices=("all", "precision", "wide", "unsupported", "unknown", "altitude", "overwrite", "cancel",
+                                 "full"),
                         help="unsupported expects firmware built without AP_MISSION_EXTENSIONS_ENABLED")
     args = parser.parse_args()
     old, new = args.old.resolve(), args.new.resolve()
@@ -392,6 +496,8 @@ if __name__ == "__main__":
         altitudes(old, new, args.instance)
     if args.mode in ("all", "overwrite") and not args.storage:
         overwrite(new, args.instance)
+    if args.mode in ("all", "full"):
+        full(old, new, args.instance)
     if args.mode in ("all", "cancel"):
         cancelled(old, new, args.storage, args.instance)
     if args.mode in ("all", "wide"):
