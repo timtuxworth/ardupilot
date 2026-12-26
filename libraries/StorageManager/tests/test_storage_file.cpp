@@ -28,6 +28,7 @@ enum class WriteMode {
     FAIL,
 };
 static std::atomic<WriteMode> write_mode{WriteMode::NORMAL};
+static std::atomic<bool> fail_fsync;
 static std::atomic<bool> stalled;
 static std::atomic<bool> release;
 
@@ -39,8 +40,8 @@ static bool wait_for(const std::atomic<bool> &flag, uint32_t timeout_ms)
     return flag;
 }
 
-// replaces the C library function, to imitate a card which is slow or fails.
-// A stalled write has already taken its data from the buffer
+// these replace the C library functions, to imitate a card which is slow or
+// fails. A stalled write takes its data from the buffer when it is released
 extern "C" ssize_t write(int fd, const void *buf, size_t count)
 {
     if (count == 1024) {
@@ -50,30 +51,49 @@ extern "C" ssize_t write(int fd, const void *buf, size_t count)
             return -1;
         }
         if (mode == WriteMode::STALL) {
-            const ssize_t ret = syscall(SYS_write, fd, buf, count);
             stalled = true;
             wait_for(release, 10000);
-            return ret;
         }
     }
     return syscall(SYS_write, fd, buf, count);
+}
+
+extern "C" int fsync(int fd)
+{
+    if (fail_fsync.exchange(false)) {
+        errno = EIO;
+        return -1;
+    }
+    return syscall(SYS_fsync, fd);
 }
 
 class StorageFile : public ::testing::Test {
 protected:
     void SetUp() override {
         write_mode = WriteMode::NORMAL;
+        fail_fsync = false;
         stalled = false;
         release = false;
-        AP::FS().unlink(TEST_FILE);
-        // the scheduler keeps a pointer to an attached accessor
-        storage = NEW_NOTHROW StorageAccess(StorageManager::StorageMission);
-        ASSERT_NE(storage, nullptr);
-        ASSERT_TRUE(storage->attach_file(TEST_FILE, 4));
+        if (storage == nullptr) {
+            // attached once, as each attach takes an IO process slot
+            unlink(TEST_FILE);
+            storage = NEW_NOTHROW StorageAccess(StorageManager::StorageMission);
+            ASSERT_NE(storage, nullptr);
+            ASSERT_TRUE(storage->attach_file(TEST_FILE, 4));
+            atexit([] { unlink(TEST_FILE); });
+        }
+        storage->write_uint32(100, 0);
+        storage->write_uint32(2000, 0);
+        ASSERT_TRUE(flushed(100, 0, 5000));
+        ASSERT_TRUE(flushed(2000, 0, 5000));
     }
 
-    void TearDown() override {
-        AP::FS().unlink(TEST_FILE);
+    uint32_t stored_value(uint16_t ofs) {
+        const int fd = open(TEST_FILE, O_RDONLY);
+        uint32_t value = UINT32_MAX;
+        EXPECT_EQ(pread(fd, &value, sizeof(value), ofs), ssize_t(sizeof(value)));
+        close(fd);
+        return value;
     }
 
     // run the IO processes until the file holds the value at the offset
@@ -93,6 +113,17 @@ protected:
         return stored == value;
     }
 
+    // run the IO processes until the failure flag has the given state
+    bool pump_until_failed(bool failed, uint32_t timeout_ms) {
+        const uint32_t start_ms = AP_HAL::millis();
+        while (StorageManager::storage_failed() != failed &&
+               AP_HAL::millis() - start_ms < timeout_ms) {
+            HALSITL::Scheduler::timer_event();
+            usleep(1000);
+        }
+        return StorageManager::storage_failed() == failed;
+    }
+
     // run the IO processes on another thread until one is stalled in write()
     std::thread stall_io() {
         write_mode = WriteMode::STALL;
@@ -104,8 +135,10 @@ protected:
         });
     }
 
-    StorageAccess *storage;
+    static StorageAccess *storage;
 };
+
+StorageAccess *StorageFile::storage;
 
 TEST_F(StorageFile, WriteBlockDoesNotWaitForCard)
 {
@@ -141,6 +174,8 @@ TEST_F(StorageFile, ChangeDuringWriteIsKept)
     release = true;
     writer.join();
     io.join();
+    // the write under way stores the block as it was when it started
+    EXPECT_EQ(stored_value(100), 0x11111111U);
     EXPECT_TRUE(flushed(100, 0x33333333, 3000));
 }
 
@@ -152,6 +187,15 @@ TEST_F(StorageFile, FailedWriteIsRetried)
     EXPECT_TRUE(StorageManager::storage_failed());
     EXPECT_TRUE(flushed(100, 0x44444444, 4000));
     EXPECT_FALSE(StorageManager::storage_failed());
+}
+
+TEST_F(StorageFile, FailedSyncIsRetried)
+{
+    storage->write_uint32(100, 0x55555555);
+    fail_fsync = true;
+    EXPECT_TRUE(pump_until_failed(true, 3000));
+    EXPECT_TRUE(pump_until_failed(false, 5000));
+    EXPECT_TRUE(flushed(100, 0x55555555, 3000));
 }
 
 #endif  // CONFIG_HAL_BOARD == HAL_BOARD_SITL && AP_SDCARD_STORAGE_ENABLED
