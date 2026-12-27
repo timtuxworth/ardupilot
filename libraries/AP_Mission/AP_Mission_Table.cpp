@@ -399,7 +399,8 @@ bool AP_Mission_Table::prune()
     }
     const uint16_t total = _entries;
     uint16_t kept = 0;
-    uint16_t item = 0;
+    // the item whose record was read, none yet
+    uint16_t item = UINT16_MAX;
     uint16_t previous = 0;
     uint8_t blocks = 0;
     uint8_t record[RECORD_BYTES];
@@ -413,7 +414,7 @@ bool AP_Mission_Table::prune()
             // what older firmware stored over an entry
             continue;
         }
-        if (slot == 0 || entry.item() != item) {
+        if (entry.item() != item) {
             item = entry.item();
             blocks = 0;
             if (!read_record(item, record)) {

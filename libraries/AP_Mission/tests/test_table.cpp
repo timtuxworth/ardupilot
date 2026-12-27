@@ -625,6 +625,35 @@ TEST(MissionTable, OverwrittenEntriesDoNotStopChanges)
     }
 }
 
+// What is left of an older mission can name item 0, which is never stored.
+// Its record is read although the entry before it was skipped
+TEST(MissionTable, PruneReadsTheRecordOfItemZero)
+{
+    MemBackend backend(SIZE);
+    Table t(backend);
+    t.load(RECORDS_END);
+    for (uint16_t item = 1; item <= 2; item++) {
+        const Value v = make_value(item, 1);
+        ASSERT_TRUE(t.set(item, v.record, v.data, 1, RECORDS_END));
+    }
+    const Value v = make_value(7, 1);
+    memcpy(&backend.bytes[4], v.record, sizeof(v.record));
+    uint8_t *first = &backend.bytes[SIZE - 8 - 12];
+    uint8_t *second = first - 12;
+    // an item outside the area, then item 0
+    AP_Mission_Table::pack_entry(first, 0x7FFF, 0, v.record, v.data);
+    AP_Mission_Table::pack_entry(second, 0, 0, v.record, v.data);
+    uint8_t expected[12];
+    memcpy(expected, second, sizeof(expected));
+
+    Table after(backend);
+    after.load(RECORDS_END);
+    ASSERT_EQ(after.entries(), 2U);
+    ASSERT_TRUE(after.prune());
+    EXPECT_EQ(after.entries(), 1U);
+    EXPECT_EQ(memcmp(first, expected, sizeof(expected)), 0);
+}
+
 // Replace an item's entries with a same-base value while a write fails or
 // tears at every position. What a reader then gets is the old value, the
 // new value, or a fallback to the base record, never a mixture.
