@@ -100,6 +100,11 @@ def cases():
 
 
 def upload(link, items):
+    # entries which an earlier upload left unused count as overhead
+    link.mav.mission_clear_all_send(1, 1)
+    ack = receive(link, 'MISSION_ACK')
+    if ack.type != M.MAV_MISSION_ACCEPTED:
+        raise RuntimeError('Clear failed: %s' % ack)
     link.mav.mission_count_send(1, 1, len(items) + 1)
     while True:
         msg = receive(link, ['MISSION_REQUEST', 'MISSION_REQUEST_INT', 'MISSION_ACK'])
