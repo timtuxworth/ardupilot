@@ -451,19 +451,22 @@ void StorageAccess::flush_file(void)
     }
     if (all_clean) {
         file->last_clean_ms = now_ms;
-        if (AP::FS().fsync(file->fd) != 0) {
+        file->sync_failed = AP::FS().fsync(file->fd) != 0;
+        if (file->sync_failed) {
             io_fail = true;
             // write the block again, to retry the fsync
             WITH_SEMAPHORE(file->sem);
             file->dirty_mask |= block_mask;
         }
     }
-    if (io_fail && !StorageManager::last_io_failed) {
+    // a failed fsync is reported until one succeeds, not only until the next write
+    const bool failed = io_fail || file->sync_failed;
+    if (failed && !StorageManager::last_io_failed) {
         GCS_SEND_TEXT(MAV_SEVERITY_ERROR, "Mission storage failed");
-    } else if (!io_fail && StorageManager::last_io_failed) {
+    } else if (!failed && StorageManager::last_io_failed) {
         GCS_SEND_TEXT(MAV_SEVERITY_ERROR, "Mission storage OK");
     }
-    StorageManager::last_io_failed = io_fail;
+    StorageManager::last_io_failed = failed;
     if (io_fail) {
         file->last_io_fail_ms = now_ms;
     }

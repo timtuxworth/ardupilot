@@ -29,6 +29,7 @@ enum class WriteMode {
 };
 static std::atomic<WriteMode> write_mode{WriteMode::NORMAL};
 static std::atomic<bool> fail_fsync;
+static std::atomic<uint32_t> good_syncs;
 static std::atomic<bool> stalled;
 static std::atomic<bool> release;
 
@@ -64,7 +65,11 @@ extern "C" int fsync(int fd)
         errno = EIO;
         return -1;
     }
-    return syscall(SYS_fsync, fd);
+    const int ret = syscall(SYS_fsync, fd);
+    if (ret == 0) {
+        good_syncs++;
+    }
+    return ret;
 }
 
 class StorageFile : public ::testing::Test {
@@ -166,11 +171,13 @@ TEST_F(StorageFile, ChangeDuringWriteIsKept)
     std::thread io = stall_io();
     EXPECT_TRUE(wait_for(stalled, 5000));
 
+    std::atomic<bool> done{false};
     std::thread writer([&] {
         storage->write_uint32(100, 0x33333333);
+        done = true;
     });
-    // time for the change to be made while the write is stalled
-    usleep(200000);
+    // the change is made while the write is stalled
+    EXPECT_TRUE(wait_for(done, 5000));
     release = true;
     writer.join();
     io.join();
@@ -196,6 +203,21 @@ TEST_F(StorageFile, FailedSyncIsRetried)
     EXPECT_TRUE(pump_until_failed(true, 3000));
     EXPECT_TRUE(pump_until_failed(false, 5000));
     EXPECT_TRUE(flushed(100, 0x55555555, 3000));
+}
+
+TEST_F(StorageFile, FailedSyncIsReportedUntilSyncSucceeds)
+{
+    storage->write_uint32(100, 0x66666666);
+    fail_fsync = true;
+    EXPECT_TRUE(pump_until_failed(true, 3000));
+
+    // the retry now has a second block to write before it can sync
+    storage->write_uint32(2000, 0x77777777);
+    const uint32_t syncs_before = good_syncs;
+    EXPECT_TRUE(pump_until_failed(false, 6000));
+    EXPECT_GT(good_syncs, syncs_before);
+    EXPECT_TRUE(flushed(100, 0x66666666, 3000));
+    EXPECT_TRUE(flushed(2000, 0x77777777, 3000));
 }
 
 #endif  // CONFIG_HAL_BOARD == HAL_BOARD_SITL && AP_SDCARD_STORAGE_ENABLED
