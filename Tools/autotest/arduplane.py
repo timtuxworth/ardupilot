@@ -7963,7 +7963,11 @@ return update()
         centre = self.offset_location_ne(self.home_position_as_location(), 450, 100)
         items = self.create_simple_relhome_mission([
             (mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 100),
-            (mavutil.mavlink.MAV_CMD_NAV_LOITER_TIME, 450, 100, 100, {"p1": 60.75}),
+            # the helper makes the altitude of this command absolute by default
+            (mavutil.mavlink.MAV_CMD_NAV_LOITER_TIME, 450, 100, 100, {
+                "p1": 60.75,
+                "frame": mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
+            }),
             (mavutil.mavlink.MAV_CMD_NAV_RETURN_TO_LAUNCH, 0, 0, 0),
         ])
         items[2].param3 = -155.5
