@@ -87,8 +87,12 @@ protected:
             ASSERT_TRUE(storage->attach_file(TEST_FILE, 4));
             atexit([] { unlink(TEST_FILE); });
         }
+        // start each test with no block left to write. The file may already
+        // hold these values, so wait for the sync and not only for the values
+        const uint32_t syncs_before = good_syncs;
         storage->write_uint32(100, 0);
         storage->write_uint32(2000, 0);
+        ASSERT_TRUE(pump_until_synced(syncs_before, 6000));
         ASSERT_TRUE(flushed(100, 0, 5000));
         ASSERT_TRUE(flushed(2000, 0, 5000));
     }
@@ -118,6 +122,17 @@ protected:
         } while (stored != value && AP_HAL::millis() - start_ms < timeout_ms);
         AP::FS().close(fd);
         return ok && stored == value;
+    }
+
+    // run the IO processes until another sync succeeds
+    bool pump_until_synced(uint32_t syncs_before, uint32_t timeout_ms) {
+        const uint32_t start_ms = AP_HAL::millis();
+        while (good_syncs == syncs_before &&
+               AP_HAL::millis() - start_ms < timeout_ms) {
+            HALSITL::Scheduler::timer_event();
+            usleep(1000);
+        }
+        return good_syncs != syncs_before;
     }
 
     // run the IO processes until the failure flag has the given state
