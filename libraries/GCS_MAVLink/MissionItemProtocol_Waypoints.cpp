@@ -123,6 +123,12 @@ MAV_MISSION_RESULT MissionItemProtocol_Waypoints::replace_item(const mavlink_mis
     return MAV_MISSION_ACCEPTED;
 }
 
+MAV_MISSION_RESULT MissionItemProtocol_Waypoints::allocate_update_resources()
+{
+    mission.reset_inexact_report();
+    return MAV_MISSION_ACCEPTED;
+}
+
 void MissionItemProtocol_Waypoints::timeout()
 {
     link->send_text(MAV_SEVERITY_WARNING, "Mission upload timeout");
