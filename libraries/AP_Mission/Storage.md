@@ -166,7 +166,15 @@ An item which is replaced leaves its old entry in place, so that the rest of
 the table does not move. If the record is unchanged but has no extension any
 more, the entry's check is changed so that it is not found. A later item
 takes over an unused entry just before its own place, and the others are
-removed in one pass when their space is needed. The first loss in each upload
+removed in one pass when their space is needed.
+
+Older firmware can store a long mission over the entries and leave the
+trailer. If a shorter mission follows, the table is loaded with whatever is
+there. The first change after start up therefore checks that the entries are
+in order. If they are not, it removes every entry which does not match its
+record. That check reads each entry once.
+
+The first loss in each upload
 sends "Mission: some exact values were not stored". Writes from scripts and
 from vehicle code share one message until the next upload.
 
@@ -411,17 +419,21 @@ Start up reads only the trailer and ignores one that is malformed or that
 claims room the records use. A missing, duplicate or damaged block, or
 values the command cannot hold, are ignored and left in place. After an
 interrupted direct write, an item reads as its old value, its new value or
-its base record, never a mixture: a block that does not match the blocks
+its base record, never a mixture. The old value can be one from before the
+last upload, if the item has the same 15 bytes again: a block that does not match the blocks
 beside it is not used. An unreadable trailer is not the same as an empty
 table. The table is then unknown, reads report an error and every change
 to it (and every item write that could change it) fails until a reload
 succeeds, so entries of other items are not lost.
 
-When a table write fails, other items keep their entries. When one is torn
-(a power loss mid-entry), the damaged slot can hide other entries from the
-search until the table is next rewritten. An item then reads its base
-value, never a wrong one. Recovering a complete old or new table needs an
-atomic replacement of the mission, which is not part of this change.
+When a table write fails, other items keep their entries. The exception is
+the pass which removes unused entries: if a write fails there, the entries
+which were not moved yet are lost, and those items read their base values.
+When a write is torn (a power loss mid-entry), the damaged slot can hide
+other entries from the search until the table is next rewritten. An item
+then reads its base value, never a wrong one. Recovering a complete old or
+new table needs an atomic replacement of the mission, which is not part of
+this change.
 
 An identical rewrite by legacy firmware is indistinguishable from no edit.
 For example, uploading 1 turn at -370 m on old firmware can leave a prior

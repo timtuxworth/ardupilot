@@ -56,6 +56,7 @@ bool AP_Mission_Table::load(uint32_t records_end)
     _records_end = records_end;
     _unreadable = false;
     _stale = false;
+    _ordered = true;
     const uint32_t size = area_size();
     if (size < TRAILER_SIZE) {
         return true;
@@ -79,6 +80,7 @@ bool AP_Mission_Table::load(uint32_t records_end)
     _entries = entries;
     // not known without reading every entry
     _stale = true;
+    _ordered = false;
     return true;
 }
 
@@ -86,6 +88,26 @@ bool AP_Mission_Table::load(uint32_t records_end)
 bool AP_Mission_Table::ready()
 {
     return !_unreadable || load(_records_end);
+}
+
+bool AP_Mission_Table::changeable()
+{
+    if (!ready()) {
+        return false;
+    }
+    uint16_t previous = 0;
+    for (uint16_t slot = 0; slot < _entries && !_ordered; slot++) {
+        Entry entry;
+        if (!read_slot(slot, entry)) {
+            return false;
+        }
+        if (entry.key() < previous) {
+            return prune();
+        }
+        previous = entry.key();
+    }
+    _ordered = true;
+    return true;
 }
 
 // A table with no entries is marked by clearing the magic, so that nothing
@@ -194,11 +216,23 @@ bool AP_Mission_Table::fits(uint16_t item, uint8_t blocks, uint32_t records_end)
     if (_entries != 0 && !locate(item, first, count, exact)) {
         return false;
     }
-    const uint32_t total = uint32_t(_entries) - count + blocks;
-    if (total == 0) {
-        return true;
+    // entries which are not needed any more stay in their place
+    const uint16_t extra = blocks > count ? blocks - count : 0;
+    const auto has_room = [&](uint32_t total) {
+        return total == 0 ||
+               (total <= 0xFFFF && records_end + TRAILER_SIZE + uint32_t(ENTRY_SIZE) * total <= area_size());
+    };
+    return has_room(uint32_t(_entries) + extra) ||
+           (extra != 0 && _entries != 0 && has_room(uint32_t(_entries) + extra - stale_before(first, extra)));
+}
+
+uint16_t AP_Mission_Table::stale_before(uint16_t slot, uint16_t limit) const
+{
+    uint16_t count = 0;
+    while (count < limit && count < slot && slot_is_stale(slot - count - 1U)) {
+        count++;
     }
-    return total <= 0xFFFF && records_end + TRAILER_SIZE + uint32_t(ENTRY_SIZE) * total <= area_size();
+    return count;
 }
 
 bool AP_Mission_Table::last_item(uint16_t &item) const
@@ -252,7 +286,7 @@ bool AP_Mission_Table::insert_slot(uint16_t slot, const Entry &entry)
 bool AP_Mission_Table::set(uint16_t item, const uint8_t *record, const uint8_t *data, uint8_t blocks, uint32_t records_end)
 {
     if (blocks == 0 || blocks > MAX_BLOCKS || item == 0 || item > MAX_ITEM ||
-        !ready() || !fits(item, blocks, records_end)) {
+        !changeable() || !fits(item, blocks, records_end)) {
         return false;
     }
     uint16_t first = 0;
@@ -274,12 +308,9 @@ bool AP_Mission_Table::set(uint16_t item, const uint8_t *record, const uint8_t *
             return false;
         }
     }
-    bool taken_over = false;
-    while (count < blocks && first > 0 && slot_is_stale(first - 1U)) {
-        first--;
-        count++;
-        taken_over = true;
-    }
+    const uint16_t taken_over = count < blocks ? stale_before(first, blocks - count) : 0;
+    first -= taken_over;
+    count += taken_over;
     for (uint8_t block = count; block < blocks; block++) {
         if (!insert_slot(first + block, entry_at(block))) {
             return false;
@@ -290,7 +321,7 @@ bool AP_Mission_Table::set(uint16_t item, const uint8_t *record, const uint8_t *
         // The first block goes first, so that the old second block is not
         // used with it. Slots of an earlier item stay in order if the last
         // block goes first.
-        const uint8_t block = taken_over ? in_place - 1U - i : i;
+        const uint8_t block = taken_over != 0 ? in_place - 1U - i : i;
         if (!write_slot(first + block, entry_at(block))) {
             return false;
         }
@@ -314,7 +345,7 @@ bool AP_Mission_Table::set(uint16_t item, const uint8_t *record, const uint8_t *
 
 bool AP_Mission_Table::discard(uint16_t item, const uint8_t *record)
 {
-    if (!ready()) {
+    if (!changeable()) {
         return false;
     }
     uint16_t slot;
@@ -343,8 +374,12 @@ bool AP_Mission_Table::discard(uint16_t item, const uint8_t *record)
 
 bool AP_Mission_Table::read_record(uint16_t item, uint8_t *record) const
 {
-    const uint32_t offset = RECORDS_START + uint32_t(item) * RECORD_BYTES;
-    return offset + RECORD_BYTES <= area_size() && _backend->read(offset, record, RECORD_BYTES);
+    return _backend->read(RECORDS_START + uint32_t(item) * RECORD_BYTES, record, RECORD_BYTES);
+}
+
+bool AP_Mission_Table::has_record(uint16_t item) const
+{
+    return RECORDS_START + (uint32_t(item) + 1U) * RECORD_BYTES <= area_size();
 }
 
 bool AP_Mission_Table::slot_is_stale(uint16_t slot) const
@@ -353,7 +388,7 @@ bool AP_Mission_Table::slot_is_stale(uint16_t slot) const
     uint8_t record[RECORD_BYTES];
     uint8_t data[MAX_BLOCKS * BLOCK_BYTES];
     uint8_t blocks;
-    return read_slot(slot, entry) && read_record(entry.item(), record) &&
+    return read_slot(slot, entry) && has_record(entry.item()) && read_record(entry.item(), record) &&
            find(entry.item(), record, data, blocks) != Result::IO_ERROR && entry.block() >= blocks;
 }
 
@@ -365,6 +400,7 @@ bool AP_Mission_Table::prune()
     const uint16_t total = _entries;
     uint16_t kept = 0;
     uint16_t item = 0;
+    uint16_t previous = 0;
     uint8_t blocks = 0;
     uint8_t record[RECORD_BYTES];
     uint8_t data[MAX_BLOCKS * BLOCK_BYTES] {};
@@ -372,6 +408,10 @@ bool AP_Mission_Table::prune()
         Entry entry;
         if (!read_slot(slot, entry)) {
             return false;
+        }
+        if (!has_record(entry.item()) || entry.key() < previous) {
+            // what older firmware stored over an entry
+            continue;
         }
         if (slot == 0 || entry.item() != item) {
             item = entry.item();
@@ -386,6 +426,7 @@ bool AP_Mission_Table::prune()
         }
         memcpy(data + blocks * BLOCK_BYTES, entry.payload, BLOCK_BYTES);
         blocks++;
+        previous = entry.key();
         if (kept != slot) {
             // the slots from here are out of order until the last is moved
             if (_entries == total && !write_count(kept)) {
@@ -401,6 +442,7 @@ bool AP_Mission_Table::prune()
         return false;
     }
     _stale = false;
+    _ordered = true;
     return true;
 }
 
@@ -411,12 +453,13 @@ bool AP_Mission_Table::erase()
     }
     _stale = false;
     _unreadable = false;
+    _ordered = true;
     return true;
 }
 
 bool AP_Mission_Table::truncate(uint16_t count)
 {
-    if (!ready()) {
+    if (!changeable()) {
         return false;
     }
     if (_entries == 0) {

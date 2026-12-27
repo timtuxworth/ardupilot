@@ -559,6 +559,72 @@ TEST(MissionTable, InterruptedPrune)
     }
 }
 
+// A full table has room for an item which takes over an unused entry
+TEST(MissionTable, FullTableReusesAnUnusedEntry)
+{
+    constexpr uint32_t END = SIZE - 8 - 20 * 12 - 7;
+    MemBackend backend(SIZE);
+    Table t(backend);
+    t.load(END);
+    for (uint16_t item = 1; item < 40; item += 2) {
+        const Value v = make_value(item, 1);
+        ASSERT_TRUE(t.set(item, v.record, v.data, 1, END));
+    }
+    ASSERT_EQ(t.entries(), 20U);
+    EXPECT_FALSE(t.fits(2, 1, END));
+    ASSERT_TRUE(t.remove(1));
+    EXPECT_TRUE(t.fits(2, 1, END));
+    EXPECT_FALSE(t.fits(2, 2, END));
+    EXPECT_FALSE(t.fits(4, 1, END));
+    const Value v = make_value(200, 1);
+    ASSERT_TRUE(t.set(2, v.record, v.data, 1, END));
+    EXPECT_EQ(t.entries(), 20U);
+    EXPECT_TRUE(matches(t, 2, v));
+    for (uint16_t item = 3; item < 40; item += 2) {
+        EXPECT_TRUE(matches(t, item, make_value(item, 1))) << item;
+    }
+}
+
+// Older firmware can store records over the entries and leave the trailer,
+// so that a table of anything in any order is loaded after a shorter mission
+TEST(MissionTable, OverwrittenEntriesDoNotStopChanges)
+{
+    std::mt19937 rng(11);
+    for (int round = 0; round < 200; round++) {
+        MemBackend backend(SIZE);
+        Table t(backend);
+        t.load(RECORDS_END);
+        for (uint16_t item = 1; item <= 20; item++) {
+            const Value v = make_value(item, 2);
+            ASSERT_TRUE(t.set(item, v.record, v.data, v.blocks, RECORDS_END));
+        }
+        // some or all of the entries, but not the trailer
+        const uint32_t first = SIZE - 8 - 40 * 12;
+        const uint32_t end = first + 15 * (1 + rng() % 32);
+        for (uint32_t i = first; i < std::min(end, SIZE - 8); i++) {
+            backend.bytes[i] = rng();
+        }
+
+        Table after(backend);
+        after.load(RECORDS_END);
+        ASSERT_EQ(after.entries(), 40U);
+        for (uint16_t item = 1; item <= 20; item++) {
+            const Value v = make_value(100 + item, 1 + (item & 1));
+            ASSERT_TRUE(after.set(item, v.record, v.data, v.blocks, RECORDS_END));
+        }
+        // each new value is found, and is still there after a restart
+        Table again(backend);
+        again.load(RECORDS_END);
+        for (uint16_t item = 1; item <= 20; item++) {
+            const Value v = make_value(100 + item, 1 + (item & 1));
+            EXPECT_TRUE(matches(after, item, v)) << "round " << round << " item " << item;
+            EXPECT_TRUE(matches(again, item, v)) << "round " << round << " item " << item;
+        }
+        EXPECT_TRUE(after.prune());
+        EXPECT_EQ(after.entries(), 30U);
+    }
+}
+
 // Replace an item's entries with a same-base value while a write fails or
 // tears at every position. What a reader then gets is the old value, the
 // new value, or a fallback to the base record, never a mixture.

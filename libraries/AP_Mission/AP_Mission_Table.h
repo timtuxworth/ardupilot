@@ -26,7 +26,8 @@
   addresses, in increasing (item, block) order. Lookup is a binary
   search. The table is changed one slot at a time, with the entry count
   written last, so the entries a reader can see are always in order. If
-  a write fails, other items keep their entries. If a write is torn, as in
+  a write fails, other items keep their entries, except in prune(), which
+  loses the entries it has not moved yet. If a write is torn, as in
   a power loss, a damaged slot can hide other entries from the search
   until the table is next rewritten, but no item ever reads a wrong value.
   An interrupted change can leave a duplicate, which lookup tolerates by
@@ -74,6 +75,7 @@ public:
         _entries = 0;
         _stale = false;
         _unreadable = false;
+        _ordered = true;
     }
 
     // read the trailer. records_end is the offset just past the last
@@ -101,7 +103,7 @@ public:
     // room for MAX_BLOCKS * BLOCK_BYTES
     Result find(uint16_t item, const uint8_t *record, uint8_t *data, uint8_t &blocks) const;
 
-    // true if setting blocks entries for item (0 removes it) leaves room
+    // true if setting blocks entries for item (0 discards it) leaves room
     // for the records, which end at records_end. False on a failed read
     bool fits(uint16_t item, uint8_t blocks, uint32_t records_end) const;
 
@@ -139,6 +141,7 @@ private:
     uint32_t _records_end;
     bool _unreadable;
     bool _stale;
+    bool _ordered;  // false if not known, as after a load
 
     struct PACKED Entry {
         uint16_t item_block;
@@ -167,10 +170,20 @@ private:
     // data holds the item's blocks; the entry is block number block
     static Entry make_entry(uint16_t item, uint8_t block, const uint8_t *record, const uint8_t *data);
 
-    // the record of an item. False if it is outside the area or not readable
+    // the record of an item. False if it is not readable
     bool read_record(uint16_t item, uint8_t *record) const;
+    // true if the area can hold the record of an item
+    bool has_record(uint16_t item) const;
     // true if the entry in a slot is known to be unused
     bool slot_is_stale(uint16_t slot) const;
+
+    // true if the table is loaded and its entries are in order. Older
+    // firmware can store records over the entries and leave the trailer.
+    // What is left of the entries is then put in order first
+    bool changeable();
+
+    // how many slots just before this one are stale, up to a limit
+    uint16_t stale_before(uint16_t slot, uint16_t limit) const;
 
     // first slot whose key is not below key
     bool lower_bound(uint16_t key, uint16_t &slot) const;

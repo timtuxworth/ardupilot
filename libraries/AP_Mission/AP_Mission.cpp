@@ -1407,10 +1407,10 @@ static uint8_t download_yaw_bits(uint16_t id)
     return (location_default_mask(id) & DEFAULT_PARAM4) | (id == MAV_CMD_NAV_LAND ? LAND_ZERO_YAW : 0);
 }
 
-// The extension of a command without the yaw which is kept for download only.
-// Such a yaw can be the only reason for an extension, so a command which has
+// The extension of a command without the values which are kept for download
+// only. Such a value can be the only reason for an extension, so a command which has
 // none gets the values of its base record.
-static AP_Mission_Storage::Extension extension_without_yaw(const AP_Mission::Mission_Command &cmd)
+static AP_Mission_Storage::Extension flown_extension(const AP_Mission::Mission_Command &cmd)
 {
     AP_Mission_Storage::Extension extension {};
     if (cmd.has_extension) {
@@ -1426,6 +1426,11 @@ static AP_Mission_Storage::Extension extension_without_yaw(const AP_Mission::Mis
             extension.param1 = cmd.p1;
 #endif // APM_BUILD_TYPE(APM_BUILD_ArduPlane)
         }
+#if !APM_BUILD_TYPE(APM_BUILD_ArduPlane)
+        // only Plane flies the acceptance and pass-by distances
+        extension.param2 = 0;
+        extension.param3 = 0;
+#endif // !APM_BUILD_TYPE(APM_BUILD_ArduPlane)
         extension.param4 = 0;
         break;
     case MAV_CMD_NAV_LAND:
@@ -1455,8 +1460,8 @@ bool AP_Mission::Mission_Command::operator ==(const Mission_Command &b) const
         return false;
     }
 #if AP_MISSION_EXTENSIONS_ENABLED
-    const AP_Mission_Storage::Extension mine = extension_without_yaw(*this);
-    const AP_Mission_Storage::Extension other = extension_without_yaw(b);
+    const AP_Mission_Storage::Extension mine = flown_extension(*this);
+    const AP_Mission_Storage::Extension other = flown_extension(b);
     if (((type_specific_bits ^ b.type_specific_bits) & ~download_yaw_bits(id)) != 0 ||
         memcmp(&mine, &other, sizeof(mine)) != 0) {
         return false;
@@ -3477,7 +3482,8 @@ bool AP_Mission::jump_to_closest_mission_leg(const Location &current_loc)
     const uint16_t count = listed != nullptr ? listed->count : num_commands();
     for (uint16_t n = listed != nullptr ? 0 : 1; n < count; n++) {
         const uint16_t i = listed != nullptr ? listed->item[n] : n;
-        if (listed == nullptr && get_command_id(i) != uint16_t(MAV_CMD_DO_RETURN_PATH_START)) {
+        // the mission can change after the list was copied
+        if (get_command_id(i) != uint16_t(MAV_CMD_DO_RETURN_PATH_START)) {
             continue;
         }
         uint16_t tmp_index;
@@ -4025,18 +4031,19 @@ bool AP_Mission::cmd_has_location(const uint16_t command)
 // index more commands, for as long as the time budget allows
 void AP_Mission::index_update(uint32_t limit_us)
 {
-    WITH_SEMAPHORE(_rsem);
-    if (!index_pending()) {
+    // An upload can hold the semaphore for longer than the time budget. The
+    // main loop does not wait for it
+    if (!_rsem.take_nonblocking()) {
         return;
     }
     const IndexReader reader {*this};
     const uint32_t budget_us = MIN(limit_us, uint32_t(hal.util->get_soft_armed() ? AP_MISSION_INDEX_ARMED_US : AP_MISSION_INDEX_DISARMED_US));
     const uint32_t start_us = AP_HAL::micros();
-    do {
-        if (_index.update(reader, _cmd_total, AP_HAL::millis(), AP_MISSION_INDEX_STEP_ITEMS) == 0) {
-            break;
-        }
-    } while (AP_HAL::micros() - start_us < budget_us);
+    while (index_pending() &&
+           _index.update(reader, _cmd_total, AP_HAL::millis(), AP_MISSION_INDEX_STEP_ITEMS) != 0 &&
+           AP_HAL::micros() - start_us < budget_us) {
+    }
+    _rsem.give();
 }
 
 AP_Mission_Index::Failure AP_Mission::index_failure(uint16_t &item) const

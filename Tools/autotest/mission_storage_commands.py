@@ -337,6 +337,34 @@ def overwrite(new, instance):
     print("Overwrite checks passed")
 
 
+def overwritten(old, new, instance):
+    """A long mission stored by older firmware over the extension table does not harm later uploads."""
+    boot = functools.partial(start_sitl, instance=instance)
+
+    def precise(i):
+        return (16, 1.75, 5.25, 7.75, 90.125, LOC[0] + i, LOC[1], 100.0)
+
+    def plain(i):
+        return (22, 12, 0, 0, 0, LOC[0] + i, LOC[1], 100.0)
+
+    exact = [HOME] + [precise(i) for i in range(230)]
+    for mission in [HOME] + [plain(i) for i in range(500)], [HOME] + [precise(i + 7) for i in range(230)]:
+        with tempfile.TemporaryDirectory() as directory:
+            with boot(new, directory) as link:
+                upload(link, exact)
+                check(link, exact)
+            with boot(old, directory) as link:
+                upload(link, [HOME] + [plain(i) for i in range(500)])
+                upload(link, PLAIN)
+            with boot(new, directory) as link:
+                check(link, PLAIN)
+                upload(link, mission)
+                check(link, mission)
+            with boot(new, directory) as link:
+                check(link, mission)
+    print("Overwritten table checks passed")
+
+
 def begin_upload(link, items, sent):
     """Start an upload of the items, send only the first of them and let it time out."""
     link.mav.mission_count_send(1, 1, len(items))
@@ -467,6 +495,10 @@ def full(old, new, instance):
             if fetch(link)[1] != item:
                 raise RuntimeError("Item 1 is not exact")
             print("%u of 349 items were exact" % kept)
+            # each upload has its own warning
+            for action in (lambda: ftp_upload(link, mission[:350]), lambda: write_item(link, 349, item)):
+                if inexact_warnings(link, action) != 1:
+                    raise RuntimeError("Expected one warning for each upload")
     print("Full mission checks passed")
 
 
@@ -527,7 +559,7 @@ if __name__ == "__main__":
     parser.add_argument("--instance", type=int, default=78)
     parser.add_argument("--mode", default="all",
                         choices=("all", "precision", "wide", "unsupported", "unknown", "altitude", "overwrite", "cancel",
-                                 "full", "refused"),
+                                 "full", "refused", "overwritten"),
                         help="unsupported expects firmware built without AP_MISSION_EXTENSIONS_ENABLED, "
                         "refused expects Plane built with AP_MISSION_CONDITION_GATE_ENABLED=0")
     args = parser.parse_args()
@@ -538,6 +570,8 @@ if __name__ == "__main__":
         altitudes(old, new, args.instance)
     if args.mode in ("all", "overwrite") and not args.storage:
         overwrite(new, args.instance)
+    if args.mode in ("all", "overwritten") and not args.storage:
+        overwritten(old, new, args.instance)
     if args.mode == "refused":
         refused(old, new, args.storage, args.instance)
     if args.mode in ("all", "full"):

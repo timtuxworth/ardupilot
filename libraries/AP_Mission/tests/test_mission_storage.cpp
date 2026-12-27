@@ -113,6 +113,29 @@ TEST(MissionStorage, IndexIsReadUnderTheSemaphore)
     EXPECT_TRUE(pending_done);
     EXPECT_TRUE(failure_done);
 }
+
+// the main loop does not wait for an upload which holds the semaphore
+TEST(MissionStorage, IndexUpdateDoesNotWait)
+{
+    std::atomic<bool> done {false};
+    std::thread update;
+    {
+        WITH_SEMAPHORE(mission_holder.mission.get_semaphore());
+        update = std::thread([&]() { mission_holder.mission.index_update(1000); done = true; });
+        for (uint16_t i = 0; i < 2000 && !done; i++) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        EXPECT_TRUE(done);
+    }
+    update.join();
+    // and it gives the semaphore back
+    mission_holder.mission.index_update(1000);
+    std::thread other([&]() {
+        EXPECT_TRUE(mission_holder.mission.get_semaphore().take(1000));
+        mission_holder.mission.get_semaphore().give();
+    });
+    other.join();
+}
 #endif // AP_MISSION_INDEX_ENABLED
 
 #if AP_MISSION_EXTENSIONS_ENABLED
@@ -219,6 +242,23 @@ TEST(MissionStorage, SpaceOfLaterItemsIsOnlyTakenWhenTheyAreReplaced)
     EXPECT_FALSE(inexact);
     EXPECT_TRUE(has_extension(storage, 1, 7));
     EXPECT_FALSE(has_extension(storage, count - 1U, 7));
+    ASSERT_TRUE(storage.erase_extensions());
+}
+
+// a record beyond the end of the mission could overwrite the table
+TEST(MissionStorage, NoItemPastTheEnd)
+{
+    AP_Mission_Storage storage {};
+    ASSERT_TRUE(storage.set_version(AP_MISSION_EEPROM_VERSION));
+    ASSERT_TRUE(storage.erase_extensions());
+    const Extension extension {1.5f, 2, 3, 4};
+    ASSERT_TRUE(storage.store(1, waypoint_record(7), 1, &extension, inexact));
+    ASSERT_TRUE(storage.store(2, waypoint_record(7), 2, &extension, inexact));
+    EXPECT_FALSE(storage.store(4, waypoint_record(7), 3, nullptr, inexact));
+    EXPECT_FALSE(storage.store(storage.capacity() - 1U, waypoint_record(7), 3, nullptr, inexact));
+    EXPECT_TRUE(has_extension(storage, 1, 7));
+    EXPECT_TRUE(has_extension(storage, 2, 7));
+    EXPECT_TRUE(storage.store(3, waypoint_record(7), 3, nullptr, inexact));
     ASSERT_TRUE(storage.erase_extensions());
 }
 
@@ -509,6 +549,18 @@ TEST(MissionStorage, DownloadOnlyYawDoesNotMakeADifferentCommand)
     // the radius beside a yaw
     EXPECT_TRUE(command_from(MAV_CMD_NAV_LOITER_UNLIM, 0, 0, 60, 90) !=
                 command_from(MAV_CMD_NAV_LOITER_UNLIM, 0, 0, 60.5f, 90));
+}
+
+// nor may the acceptance and pass-by distances of a waypoint. Only Plane flies
+// them, and this test is not built for Plane
+TEST(MissionStorage, WaypointDistancesDoNotMakeADifferentCommand)
+{
+    const auto cmd = command_from(MAV_CMD_NAV_WAYPOINT, 5.5f, 12.25f, 7.75f, 90);
+    const auto other = command_from(MAV_CMD_NAV_WAYPOINT, 5.5f, 10.25f, 8.75f, 90);
+    const auto none = command_from(MAV_CMD_NAV_WAYPOINT, 5, 0, 0, 0);
+    EXPECT_TRUE(cmd == other);
+    EXPECT_TRUE(none == command_from(MAV_CMD_NAV_WAYPOINT, 5, 12.25f, 7.75f, 0));
+    EXPECT_TRUE(cmd != none);
 }
 
 // a param4 which a vehicle flies

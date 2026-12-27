@@ -77,7 +77,7 @@ bool AP_Mission_Storage::make_room(uint16_t index, uint8_t blocks, uint32_t reco
 
 bool AP_Mission_Storage::store(uint16_t index, const Record &record, uint16_t count, const Extension *extension, bool &inexact, bool wide, bool replacing_rest)
 {
-    if (index >= capacity() || (extension != nullptr && !extension->valid(record.id()))) {
+    if (index > count || index >= capacity() || (extension != nullptr && !extension->valid(record.id()))) {
         return false;
     }
     // the marker is written once the record is certain to fit
