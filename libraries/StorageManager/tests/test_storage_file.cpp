@@ -105,17 +105,19 @@ protected:
     bool flushed(uint16_t ofs, uint32_t value, uint32_t timeout_ms) {
         const int fd = AP::FS().open(TEST_FILE, O_RDONLY);
         uint32_t stored = 0;
+        bool ok = false;
         const uint32_t start_ms = AP_HAL::millis();
         do {
             HALSITL::Scheduler::timer_event();
-            if (AP::FS().lseek(fd, ofs, SEEK_SET) != ofs ||
-                AP::FS().read(fd, &stored, sizeof(stored)) != sizeof(stored)) {
+            ok = AP::FS().lseek(fd, ofs, SEEK_SET) == ofs &&
+                 AP::FS().read(fd, &stored, sizeof(stored)) == sizeof(stored);
+            if (!ok) {
                 break;
             }
             usleep(1000);
         } while (stored != value && AP_HAL::millis() - start_ms < timeout_ms);
         AP::FS().close(fd);
-        return stored == value;
+        return ok && stored == value;
     }
 
     // run the IO processes until the failure flag has the given state
