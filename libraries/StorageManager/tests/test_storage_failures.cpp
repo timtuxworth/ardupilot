@@ -13,6 +13,7 @@ GCS_Dummy _gcs;
 #if CONFIG_HAL_BOARD == HAL_BOARD_SITL && AP_SDCARD_STORAGE_ENABLED
 #include <AP_HAL_SITL/Scheduler.h>
 #include <errno.h>
+#include <stdlib.h>
 #include <unistd.h>
 
 // Simulate the result of the next sync in this test process.
@@ -35,20 +36,35 @@ static void flush_after_ms(uint32_t delay_ms)
     HALSITL::Scheduler::timer_event();
 }
 
-TEST(StorageFailures, IndependentRecovery)
+static bool attach_temp_file(StorageAccess &storage)
 {
-    static StorageAccess mission(StorageManager::StorageMission);
-    static StorageAccess fence(StorageManager::StorageFence);
-    static bool attached;
-    if (!attached) {
-        ASSERT_TRUE(mission.attach_file("test_mission.stg", 4));
-        ASSERT_TRUE(fence.attach_file("test_fence.stg", 4));
-        unlink("test_mission.stg");
-        unlink("test_fence.stg");
-        attached = true;
+    char name[] = "storage_test_XXXXXX";
+    const int fd = mkstemp(name);
+    if (fd == -1) {
+        return false;
     }
+    close(fd);
+    const bool ok = storage.attach_file(name, 4);
+    unlink(name);
+    return ok;
+}
 
-    sync_count = 0;
+// Each attachment registers a permanent scheduler callback.
+static StorageAccess mission(StorageManager::StorageMission);
+static StorageAccess fence(StorageManager::StorageFence);
+
+class StorageFailures : public ::testing::Test {
+protected:
+    void SetUp() override {
+        static const bool attached = attach_temp_file(mission) && attach_temp_file(fence);
+        ASSERT_TRUE(attached);
+        ASSERT_FALSE(StorageManager::storage_failed());
+        sync_count = 0;
+    }
+};
+
+TEST_F(StorageFailures, IndependentRecovery)
+{
     mission.write_byte(0, 1);
     fail_sync = true;
     flush_after_ms(2000);
@@ -67,6 +83,38 @@ TEST(StorageFailures, IndependentRecovery)
     EXPECT_TRUE(StorageManager::storage_failed());
     flush_after_ms(900);
     EXPECT_EQ(sync_count, 3U);
+    EXPECT_FALSE(StorageManager::storage_failed());
+}
+
+TEST_F(StorageFailures, OverlappingFailures)
+{
+    mission.write_byte(0, 1);
+    fail_sync = true;
+    flush_after_ms(2000);
+    fence.write_byte(0, 2);
+    fail_sync = true;
+    flush_after_ms(100);
+    ASSERT_EQ(sync_count, 2U);
+    ASSERT_TRUE(StorageManager::storage_failed());
+
+    // A second failure on the same file must not count it twice.
+    mission.write_byte(0, 3);
+    fail_sync = true;
+    flush_after_ms(1900);
+    EXPECT_EQ(sync_count, 3U);
+    fence.write_byte(0, 4);
+    flush_after_ms(100);
+    EXPECT_EQ(sync_count, 4U);
+    EXPECT_TRUE(StorageManager::storage_failed());
+
+    // The first block succeeds, but the file has not been synced yet.
+    mission.write_byte(0, 5);
+    mission.write_byte(1024, 6);
+    flush_after_ms(1900);
+    EXPECT_EQ(sync_count, 4U);
+    EXPECT_TRUE(StorageManager::storage_failed());
+    flush_after_ms(1);
+    EXPECT_EQ(sync_count, 5U);
     EXPECT_FALSE(StorageManager::storage_failed());
 }
 #endif
