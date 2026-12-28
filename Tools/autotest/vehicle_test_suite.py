@@ -8089,33 +8089,34 @@ class TestSuite(abc.ABC):
     def get_parameter(self, *args, **kwargs):
         return self.get_parameter_direct(*args, **kwargs)
 
-    def send_get_parameter_direct(self, name):
+    def send_get_parameter_direct(self, name, mav=None):
         encname = name
         if not isinstance(encname, bytes):
             encname = bytes(encname, 'ascii')
-        self.mav.mav.param_request_read_send(self.sysid_thismav(),
-                                             1,
-                                             encname,
-                                             -1)
+        conn = self.get_connection(mav)
+        sysid = self.sysid_thismav() if conn is self.mav else conn.target_system
+        compid = 1 if conn is self.mav else conn.target_component
+        conn.mav.param_request_read_send(sysid, compid, encname, -1)
 
-    def get_parameter_direct(self, name, attempts=1, timeout=60, verbose=True, timeout_in_wallclock=False):
+    def get_parameter_direct(self, name, attempts=1, timeout=60, verbose=True, timeout_in_wallclock=False, mav=None):
+        conn = self.get_connection(mav)
         while attempts > 0:
             attempts -= 1
             if verbose:
                 self.progress("Sending param_request_read for (%s)" % name)
             # we MUST parse here or collections fail where we need
             # them to work!
-            self.drain_mav(quiet=True)
+            self.drain_mav(mav=conn, quiet=True)
             if timeout_in_wallclock:
                 tstart = time.monotonic()
             else:
-                tstart = self.get_sim_time()
-            self.send_get_parameter_direct(name)
+                tstart = self.get_sim_time(mav=conn)
+            self.send_get_parameter_direct(name, mav=conn)
             while True:
                 if timeout_in_wallclock:
                     now = time.monotonic()
                 else:
-                    now = self.get_sim_time_cached()
+                    now = self.get_sim_time_cached(mav=conn)
                     if tstart > now:
                         self.progress("Time wrap detected")
                         # we're going to have to send another request...
@@ -8123,7 +8124,7 @@ class TestSuite(abc.ABC):
                 delta_time = now - tstart
                 if delta_time > timeout:
                     break
-                m = self.mav.recv_match(type='PARAM_VALUE', blocking=True, timeout=0.1)
+                m = conn.recv_match(type='PARAM_VALUE', blocking=True, timeout=0.1)
                 if verbose:
                     self.progress("get_parameter(%s): %s" % (name, str(m), ))
                 if m is None:
@@ -11075,7 +11076,7 @@ class TestSuite(abc.ABC):
         """Wait for EKF to be happy"""
         if "timeout" not in kwargs:
             kwargs["timeout"] = 45
-        if (int(self.get_parameter('AHRS_EKF_TYPE')) == 10):
+        if int(self.get_parameter('AHRS_EKF_TYPE', mav=mav)) == 10:
             return True
 
         required_value = (mavutil.mavlink.EKF_ATTITUDE |
