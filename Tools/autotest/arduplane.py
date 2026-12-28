@@ -9,6 +9,7 @@ import operator
 import os
 import re
 import signal
+import socket
 import sys
 import time
 
@@ -16576,7 +16577,7 @@ return update, 200
                 instance=1,
                 sysid=target_sysid,
                 model='plane',
-                rundir='target-plane',
+                rundir=self.buildlogs_path('PlaneFollowApplet-target'),
                 defaults_filepath=os.path.join(
                     util.reltopdir('Tools/autotest/models'), 'plane.parm'),
                 customisations=['--serial5=mcast:'],
@@ -16598,38 +16599,35 @@ return update, 200
                 },
             )
 
-            def get_target_param(name, timeout=10):
-                target_mav.mav.param_request_read_send(target_sysid, 1, name.encode(), -1)
-                tstart = time.time()
-                while time.time() - tstart < timeout:
-                    self.drain_all_pexpects()
-                    m = target_mav.recv_match(type='PARAM_VALUE', blocking=True, timeout=1)
-                    if m is not None and m.param_id == name:
-                        return m.param_value
-                raise AutoTestTimeoutException("No PARAM_VALUE for %s" % name)
-
-            for pname in ("MAV4_POSITION", "MAV4_EXTRA1", "MAV4_OPTIONS"):
-                self.progress("TARGET %s = %f" % (pname, get_target_param(pname)))
-
-            self.progress("TARGET SIM_SPEEDUP = %f" % get_target_param("SIM_SPEEDUP"))
+            for pname in ("MAV4_POSITION", "MAV4_EXTRA1", "MAV4_OPTIONS", "SIM_SPEEDUP"):
+                self.progress("TARGET %s = %f" % (pname, self.get_parameter(pname, mav=target_mav)))
 
             self.progress("Sniffing multicast for target telemetry")
-            mcast_mav = mavutil.mavlink_connection('mcast:')
-            tstart = time.time()
+            group = "239.255.145.50"
+            interface = os.environ.get("SITL_MULTICAST_IF_ADDR", "0.0.0.0")
+            decoder = mavutil.mavlink.MAVLink(None)
+            decoder.robust_parsing = True
             seen = set()
-            while time.time() - tstart < 10:
-                self.drain_all_pexpects()
-                m = mcast_mav.recv_match(type='GLOBAL_POSITION_INT', blocking=True, timeout=1)
-                if m is None:
-                    continue
-                seen.add(m.get_srcSystem())
-                if m.get_srcSystem() == target_sysid:
-                    self.progress("mcast: GLOBAL_POSITION_INT from target seen")
-                    break
-            else:
-                self.progress("mcast: sysids seen: %s" % str(seen))
-                raise NotAchievedException("No GLOBAL_POSITION_INT from target on multicast")
-            mcast_mav.close()
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP) as listener:
+                listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                listener.bind(("" if sys.platform == "cygwin" else group, 14550))
+                listener.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
+                                    socket.inet_aton(group) + socket.inet_aton(interface))
+                listener.settimeout(DRAIN_INTERVAL_S)
+                deadline = time.monotonic() + 10
+                while target_sysid not in seen and time.monotonic() < deadline:
+                    self.drain_all_pexpects()
+                    self.drain_additional_connections()
+                    try:
+                        data = listener.recv(4096)
+                    except socket.timeout:
+                        continue
+                    for message in decoder.parse_buffer(data) or []:
+                        if message.get_type() == 'GLOBAL_POSITION_INT':
+                            seen.add(message.get_srcSystem())
+            if target_sysid not in seen:
+                raise NotAchievedException("No GLOBAL_POSITION_INT from target on multicast (seen %s)" % sorted(seen))
+            self.progress("mcast: GLOBAL_POSITION_INT from target seen")
 
             # Mission files in Tools/autotest/ArduPlane_Tests/PlaneFollowApplet/:
             #   ap1.txt        - follower's mission
@@ -16830,8 +16828,8 @@ return update, 200
             target_mav.mav.mission_set_current_send(target_sysid, 1, 3)
 
             # flush stale MISSION_CURRENT messages buffered before the jump
-            tstart = time.time()
-            while time.time() - tstart < 2:
+            tstart = time.monotonic()
+            while time.monotonic() - tstart < 2:
                 self.drain_all_pexpects()
                 target_mav.recv_match(type='MISSION_CURRENT', blocking=False)
                 time.sleep(DRAIN_INTERVAL_S)
