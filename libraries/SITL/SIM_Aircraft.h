@@ -66,9 +66,6 @@ public:
     /* return a monotonic wall clock time in microseconds */
     uint64_t get_wall_time_us(void) const;
 
-    /*
-      set instance number
-     */
 #if AP_SIM_CLUSTERCLOCK_ENABLED
     // keep our clock in step with other processes using the same ID
     bool set_cluster(uint16_t cluster_id) {
@@ -76,6 +73,9 @@ public:
     }
 #endif  // AP_SIM_CLUSTERCLOCK_ENABLED
 
+    /*
+      set instance number
+     */
     void set_instance(uint8_t _instance) {
         instance = _instance;
         // register at 0 whatever our instance number is: there is only

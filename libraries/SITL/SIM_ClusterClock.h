@@ -53,8 +53,11 @@ private:
     static constexpr int64_t MAX_AHEAD_US = 20000;
     // wall-clock time without a sign of life before checking a member still exists
     static constexpr uint64_t CHECK_ALIVE_US = 10000;
-    // wall-clock time without a sign of life before going on without a member
-    static constexpr uint64_t STALLED_US = 2000000;
+    // wall-clock time without a sign of life before going on without a member.
+    // Must be well under the 2 seconds of the SITL watchdog
+    static constexpr uint64_t STALLED_US = 1000000;
+    // wall-clock time to wait for another process which is joining
+    static constexpr uint64_t JOIN_TIMEOUT_US = 500000;
 
     enum State : uint32_t {
         FREE = 0,  // the value in a newly created file
@@ -70,9 +73,12 @@ private:
     };
 
     bool join(uint64_t sim_time_us);
-    bool lock_byte(uint8_t index, short type, bool wait);
+    bool lock_byte(uint8_t index, short type);
     bool is_alive(uint8_t index);
-    void wait_for(uint8_t index, int64_t time_us);
+    bool is_running(uint8_t index) const;
+    bool is_behind(uint8_t index, int64_t time_us) const;
+    void drop_if_gone(uint8_t index, uint64_t silent_us);
+    void wait_for_others(int64_t time_us);
     void show_sign_of_life();
 
     Member *members;
@@ -80,6 +86,10 @@ private:
     int16_t our_index = -1;
     int64_t offset_us;           // cluster time minus our simulated time
     uint64_t last_sim_time_us;
+
+    // the last sign of life seen from each member, and when it was first seen
+    uint32_t last_sign[MAX_MEMBERS];
+    uint64_t last_sign_us[MAX_MEMBERS];
 };
 
 }
