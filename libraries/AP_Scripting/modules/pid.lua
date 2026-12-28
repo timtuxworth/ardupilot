@@ -113,6 +113,10 @@ function PIDcontroller.PID_controller(kP,kI,kD,iMax,min,max)
 
     -- update the controller.
     function self.update(target, current)
+        -- a NaN would stay in the filter and integrator, and every later update would fail
+        if target ~= target or current ~= current then
+            error(string.format("%s: update() given NaN", PIDcontroller.SCRIPT_NAME_SHORT), 2)
+        end
         local now_us = micros()
         if not _last_t_us then
            _last_t_us = now_us

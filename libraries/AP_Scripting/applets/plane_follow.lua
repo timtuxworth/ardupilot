@@ -1168,6 +1168,8 @@ function Protected_Wrapper()
 
    if not success then
       gcs:send_text(MAV_SEVERITY.ALERT, SCRIPT_NAME_SHORT .. " Internal Error: " .. err)
+      -- start the crosstrack controller afresh, as it may be left holding a bad value
+      xt_pid_active = false
       -- when we fault we run the update function again after 1s, slowing it
       -- down a bit so we don't flood the console with errors
       return Protected_Wrapper, 1000
