@@ -67,7 +67,7 @@ bool ClusterClock::init(uint16_t cluster_id)
   when the process ends for any reason, so nothing is left to clean up.
   Byte MAX_MEMBERS is held while joining.
  */
-bool ClusterClock::lock_byte(uint8_t index, short type, bool wait)
+bool ClusterClock::lock_byte(uint8_t index, short type)
 {
     struct flock lock {};
     lock.l_type = type;
@@ -76,7 +76,7 @@ bool ClusterClock::lock_byte(uint8_t index, short type, bool wait)
     lock.l_len = 1;
     int ret;
     do {
-        ret = fcntl(fd, wait ? F_SETLKW : F_SETLK, &lock);
+        ret = fcntl(fd, F_SETLK, &lock);
     } while (ret == -1 && errno == EINTR);
     return ret == 0;
 }
@@ -102,16 +102,20 @@ void ClusterClock::show_sign_of_life()
  */
 bool ClusterClock::join(uint64_t sim_time_us)
 {
-    if (!lock_byte(MAX_MEMBERS, F_WRLCK, true)) {
-        return false;
+    const uint64_t start_us = wall_time_us();
+    while (!lock_byte(MAX_MEMBERS, F_WRLCK)) {
+        if (wall_time_us() - start_us > JOIN_TIMEOUT_US) {
+            return false;
+        }
+        usleep(100);
     }
     for (uint8_t i=0; i<MAX_MEMBERS && our_index == -1; i++) {
-        if (lock_byte(i, F_WRLCK, false)) {
+        if (lock_byte(i, F_WRLCK)) {
             our_index = i;
         }
     }
     if (our_index == -1) {
-        lock_byte(MAX_MEMBERS, F_UNLCK, false);
+        lock_byte(MAX_MEMBERS, F_UNLCK);
         return false;
     }
 
@@ -131,45 +135,73 @@ bool ClusterClock::join(uint64_t sim_time_us)
     show_sign_of_life();
     __atomic_store_n(&members[our_index].time_us, time_us, __ATOMIC_RELEASE);
     __atomic_store_n(&members[our_index].state, State::RUNNING, __ATOMIC_RELEASE);
-    lock_byte(MAX_MEMBERS, F_UNLCK, false);
+    lock_byte(MAX_MEMBERS, F_UNLCK);
 
     ::printf("cluster: joined as member %d of %u\n", int(our_index), unsigned(count));
     return true;
 }
 
-void ClusterClock::wait_for(uint8_t index, int64_t time_us)
+// another member which has not ended or stopped, as far as we know
+bool ClusterClock::is_running(uint8_t index) const
 {
-    Member &member = members[index];
-    uint32_t last_sign = __atomic_load_n(&member.sign_of_life, __ATOMIC_RELAXED);
-    uint64_t last_sign_us = wall_time_us();
+    return index != our_index &&
+           __atomic_load_n(&members[index].state, __ATOMIC_ACQUIRE) == State::RUNNING;
+}
 
-    while (__atomic_load_n(&member.state, __ATOMIC_ACQUIRE) == State::RUNNING &&
-           time_us - __atomic_load_n(&member.time_us, __ATOMIC_ACQUIRE) > MAX_AHEAD_US) {
+bool ClusterClock::is_behind(uint8_t index, int64_t time_us) const
+{
+    return time_us - __atomic_load_n(&members[index].time_us, __ATOMIC_ACQUIRE) > MAX_AHEAD_US;
+}
+
+// stop waiting for a member which has ended or is stopped
+void ClusterClock::drop_if_gone(uint8_t index, uint64_t silent_us)
+{
+    if (silent_us < CHECK_ALIVE_US) {
+        return;
+    }
+    Member &member = members[index];
+    if (lock_byte(index, F_WRLCK)) {
+        // it has ended. Nobody can take its place until we release the lock
+        __atomic_store_n(&member.state, State::FREE, __ATOMIC_RELEASE);
+        lock_byte(index, F_UNLCK);
+        return;
+    }
+    if (silent_us > STALLED_US) {
+        // stopped, for example in a debugger. It joins again when it continues
+        ::printf("cluster: going on without member %u\n", unsigned(index));
+        uint32_t expected = State::RUNNING;
+        __atomic_compare_exchange_n(&member.state, &expected, State::STALLED, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    }
+}
+
+/*
+  All members are watched on every call, even those which are not behind,
+  so that the time taken to drop several stopped ones does not add up.
+ */
+void ClusterClock::wait_for_others(int64_t time_us)
+{
+    while (true) {
+        const uint64_t now_us = wall_time_us();
+        bool waiting = false;
+        for (uint8_t i=0; i<MAX_MEMBERS; i++) {
+            if (!is_running(i)) {
+                continue;
+            }
+            waiting |= is_behind(i, time_us);
+            const uint32_t sign = __atomic_load_n(&members[i].sign_of_life, __ATOMIC_RELAXED);
+            if (sign != last_sign[i]) {
+                last_sign[i] = sign;
+                last_sign_us[i] = now_us;
+                continue;
+            }
+            drop_if_gone(i, now_us - last_sign_us[i]);
+        }
+        if (!waiting) {
+            return;
+        }
         // others must not take us for stalled while we wait
         show_sign_of_life();
         usleep(20);
-
-        const uint32_t sign = __atomic_load_n(&member.sign_of_life, __ATOMIC_RELAXED);
-        const uint64_t now_us = wall_time_us();
-        if (sign != last_sign) {
-            last_sign = sign;
-            last_sign_us = now_us;
-            continue;
-        }
-        if (now_us - last_sign_us < CHECK_ALIVE_US) {
-            continue;
-        }
-        uint32_t expected = State::RUNNING;
-        if (!is_alive(index)) {
-            __atomic_compare_exchange_n(&member.state, &expected, State::FREE, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
-            return;
-        }
-        if (now_us - last_sign_us > STALLED_US) {
-            // stopped, for example in a debugger. It joins again when it continues
-            ::printf("cluster: going on without member %u\n", unsigned(index));
-            __atomic_compare_exchange_n(&member.state, &expected, State::STALLED, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
-            return;
-        }
     }
 }
 
@@ -193,11 +225,7 @@ void ClusterClock::sync(uint64_t sim_time_us)
     show_sign_of_life();
     __atomic_store_n(&members[our_index].time_us, time_us, __ATOMIC_RELEASE);
 
-    for (uint8_t i=0; i<MAX_MEMBERS; i++) {
-        if (i != our_index) {
-            wait_for(i, time_us);
-        }
-    }
+    wait_for_others(time_us);
 }
 
 #endif  // AP_SIM_CLUSTERCLOCK_ENABLED

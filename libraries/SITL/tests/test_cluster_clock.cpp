@@ -21,7 +21,7 @@
 
 const AP_HAL::HAL& hal = AP_HAL::get_HAL();
 
-static constexpr uint8_t NUM_MEMBERS = 2;
+static constexpr uint8_t NUM_MEMBERS = 3;
 static constexpr int64_t FRAME_US = 1000;
 // a member may be 20ms ahead, plus the frame it is working on
 static constexpr int64_t MAX_AHEAD_US = 20000 + FRAME_US;
@@ -33,7 +33,12 @@ protected:
         elapsed = (std::atomic<int64_t> *)mmap(nullptr, NUM_MEMBERS * sizeof(elapsed[0]), PROT_READ | PROT_WRITE,
                                                MAP_SHARED | MAP_ANONYMOUS, -1, 0);
         ASSERT_NE(elapsed, MAP_FAILED);
-        cluster_id = getpid() & 0xffff;
+        // do not disturb a cluster which is in use
+        cluster_id = getpid();
+        do {
+            cluster_id++;
+            snprintf(path, sizeof(path), "/tmp/ardupilot-sitl-cluster-v1-%u-%u", unsigned(getuid()), unsigned(cluster_id));
+        } while (access(path, F_OK) == 0);
     }
 
     void TearDown() override
@@ -41,20 +46,20 @@ protected:
         for (uint8_t i = 0; i < NUM_MEMBERS; i++) {
             stop_member(i);
         }
-        char path[80];
-        snprintf(path, sizeof(path), "/tmp/ardupilot-sitl-cluster-v1-%u-%u", unsigned(getuid()), unsigned(cluster_id));
         unlink(path);
         munmap(elapsed, NUM_MEMBERS * sizeof(elapsed[0]));
     }
 
-    // run a member which sleeps for frame_sleep_us in each frame
-    void start_member(uint8_t index, uint64_t start_us, uint32_t frame_sleep_us)
+    // run a member which sleeps for frame_sleep_us in each frame, and whose
+    // clock starts again from zero after restart_after_us
+    void start_member(uint8_t index, uint64_t start_us, uint32_t frame_sleep_us, int64_t restart_after_us = -1)
     {
         elapsed[index] = 0;
         const pid_t parent = getpid();
-        pids[index] = fork();
-        ASSERT_NE(pids[index], -1);
-        if (pids[index] != 0) {
+        const pid_t pid = fork();
+        ASSERT_NE(pid, -1);
+        if (pid != 0) {
+            pids[index] = pid;
             return;
         }
         static SITL::ClusterClock clock;
@@ -64,6 +69,9 @@ protected:
         while (getppid() == parent) {
             clock.sync(start_us + elapsed[index] + FRAME_US);
             elapsed[index] += FRAME_US;
+            if (elapsed[index] == restart_after_us) {
+                start_us = -restart_after_us;
+            }
             if (frame_sleep_us != 0) {
                 usleep(frame_sleep_us);
             }
@@ -71,10 +79,17 @@ protected:
         _exit(0);
     }
 
+    // kill() signals many processes if given a pid which is not positive
+    void signal_member(uint8_t index, int sig)
+    {
+        ASSERT_GT(pids[index], 0);
+        kill(pids[index], sig);
+    }
+
     void stop_member(uint8_t index)
     {
         if (pids[index] > 0) {
-            kill(pids[index], SIGKILL);
+            signal_member(index, SIGKILL);
             waitpid(pids[index], nullptr, 0);
             pids[index] = 0;
         }
@@ -105,10 +120,10 @@ protected:
     // Only the change is known, as a member joins at the time of the others
     void check_in_step()
     {
-        kill(pids[0], SIGSTOP);
+        signal_member(0, SIGSTOP);
         usleep(300000);
         const int64_t furthest_behind = elapsed[0] - elapsed[1];
-        kill(pids[0], SIGCONT);
+        signal_member(0, SIGCONT);
 
         const double start = now_s();
         const int64_t target = elapsed[1] + 500000;
@@ -127,6 +142,7 @@ protected:
     std::atomic<int64_t> *elapsed;  // simulated time each member has run for
     pid_t pids[NUM_MEMBERS] {};
     uint16_t cluster_id;
+    char path[80];
 };
 
 TEST_F(ClusterClockTest, FastMemberWaitsForSlowMember)
@@ -147,7 +163,7 @@ TEST_F(ClusterClockTest, KilledMemberIsDropped)
     const double taken_s = time_to_advance(0, 10 * MAX_AHEAD_US);
     EXPECT_GE(taken_s, 0);
     // sooner than a member which is only stopped
-    EXPECT_LT(taken_s, 1.5);
+    EXPECT_LT(taken_s, 0.8);
 }
 
 TEST_F(ClusterClockTest, StoppedMemberIsDroppedAndRejoins)
@@ -156,15 +172,39 @@ TEST_F(ClusterClockTest, StoppedMemberIsDroppedAndRejoins)
     start_member(1, 0, 500);
     ASSERT_GE(time_to_advance(1, 50000), 0);
 
-    kill(pids[1], SIGSTOP);
-    usleep(300000);
+    signal_member(1, SIGSTOP);
+    usleep(200000);
     const int64_t waiting_at = elapsed[0];
-    usleep(300000);
+    usleep(200000);
     EXPECT_EQ(elapsed[0], waiting_at);
     EXPECT_GE(time_to_advance(0, 10 * MAX_AHEAD_US), 0);
 
-    kill(pids[1], SIGCONT);
+    signal_member(1, SIGCONT);
     ASSERT_GE(time_to_advance(1, 50000), 0);
+    check_in_step();
+}
+
+TEST_F(ClusterClockTest, SeveralStoppedMembersAreDroppedTogether)
+{
+    start_member(0, 0, 0);
+    start_member(1, 0, 500);
+    start_member(2, 0, 500);
+    ASSERT_GE(time_to_advance(1, 50000), 0);
+    ASSERT_GE(time_to_advance(2, 50000), 0);
+
+    signal_member(1, SIGSTOP);
+    signal_member(2, SIGSTOP);
+    const double taken_s = time_to_advance(0, 10 * MAX_AHEAD_US);
+    EXPECT_GE(taken_s, 0);
+    // the SITL watchdog allows 2 seconds
+    EXPECT_LT(taken_s, 1.8);
+}
+
+TEST_F(ClusterClockTest, ClockGoingBackwardsRejoins)
+{
+    start_member(0, 0, 0);
+    start_member(1, 500000000, 500, 100000);
+    ASSERT_GE(time_to_advance(1, 200000), 0);
     check_in_step();
 }
 
@@ -180,7 +220,7 @@ TEST_F(ClusterClockTest, NothingLeftOverFromKilledCluster)
     start_member(0, 0, 0);
     const double taken_s = time_to_advance(0, 10 * MAX_AHEAD_US);
     EXPECT_GE(taken_s, 0);
-    EXPECT_LT(taken_s, 1.5);
+    EXPECT_LT(taken_s, 0.8);
 }
 
 #endif  // AP_SIM_CLUSTERCLOCK_ENABLED
