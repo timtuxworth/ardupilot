@@ -18388,7 +18388,7 @@ return update, 200
             self.ScriptedArmingChecksApplet,
             self.ScriptedArmingChecksAppletEStop,
             self.ScriptedArmingChecksAppletRally,
-            Test(self.PlaneFollowApplet, speedup=15),
+            Test(self.PlaneFollowApplet, speedup=50),
             Test(self.PlaneFollowAppletTurnOffset, speedup=10),
             self.AVAILABLE_MODES,
             self.MAVLinkCommandRejections,
