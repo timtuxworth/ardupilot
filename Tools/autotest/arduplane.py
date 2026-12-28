@@ -16387,6 +16387,12 @@ return update, 200
                 },
             )
 
+            # the suite only prints messages from the vehicle under test
+            def print_target_statustext(conn, m):
+                if m.get_type() == 'STATUSTEXT':
+                    self.progress("TARGET: %s" % m.text)
+            target_mav.message_hooks.append(print_target_statustext)
+
             for pname in ("MAV4_POSITION", "MAV4_EXTRA1", "MAV4_OPTIONS", "SIM_SPEEDUP"):
                 self.progress("TARGET %s = %f" % (pname, self.get_parameter(pname, mav=target_mav)))
 
@@ -16645,14 +16651,7 @@ return update, 200
             self.progress("Separation at release: %.1fm offset_error=%.1fm" % (sep, ofs_err))
 
             # skip the loiter item (item 2) and jump to the first nav leg
-            target_mav.mav.mission_set_current_send(target_sysid, 1, 3)
-
-            # flush stale MISSION_CURRENT messages buffered before the jump
-            tstart = time.monotonic()
-            while time.monotonic() - tstart < 2:
-                self.drain_all_pexpects()
-                target_mav.recv_match(type='MISSION_CURRENT', blocking=False)
-                time.sleep(DRAIN_INTERVAL_S)
+            self.set_current_waypoint(3, target_sysid=target_sysid, mav=target_mav)
 
             # give the follower time to react to the target starting to move
             # before we begin enforcing distance limits
@@ -16790,15 +16789,7 @@ return update, 200
                         mavutil.mavlink.MAV_PARAM_TYPE_REAL32)
                     last_wobble_change = now
 
-                # print any statustext from follower as it arrives
-                st = self.mav.recv_match(type='STATUSTEXT', blocking=False)
-                if st is not None:
-                    self.progress("FOLLOWER: %s" % st.text)
-
-                # print any statustext from target
-                st_target = target_mav.recv_match(type='STATUSTEXT', blocking=False)
-                if st_target is not None:
-                    self.progress("TARGET: %s" % st_target.text)
+                self.drain_additional_connections()
 
                 # periodic distance report
                 now = self.get_sim_time_cached()
