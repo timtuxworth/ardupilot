@@ -159,7 +159,7 @@ void ClusterClock::wait_for(uint8_t index, int64_t time_us)
         if (now_us - last_sign_us < CHECK_ALIVE_US) {
             continue;
         }
-        State expected = State::RUNNING;
+        uint32_t expected = State::RUNNING;
         if (!is_alive(index)) {
             __atomic_compare_exchange_n(&member.state, &expected, State::FREE, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
             return;

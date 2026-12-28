@@ -56,7 +56,7 @@ private:
     // wall-clock time without a sign of life before going on without a member
     static constexpr uint64_t STALLED_US = 2000000;
 
-    enum class State : uint32_t {
+    enum State : uint32_t {
         FREE = 0,  // the value in a newly created file
         RUNNING = 1,
         STALLED = 2,
@@ -64,7 +64,7 @@ private:
 
     // all fields are accessed with atomic operations
     struct alignas(64) Member {
-        State state;
+        uint32_t state;
         uint32_t sign_of_life;  // changes whenever the member is not stopped
         int64_t time_us;        // cluster time
     };
