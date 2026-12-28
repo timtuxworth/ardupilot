@@ -4284,6 +4284,8 @@ class TestSuite(abc.ABC):
                 source_system=250 + instance,
                 source_component=250 + instance,
             )
+            mav.idle_hooks.append(self.idle_hook)
+            self.additional_connections.append(mav)
 
             tstart = time.monotonic()
             while True:
@@ -4300,7 +4302,6 @@ class TestSuite(abc.ABC):
                 mav.target_component = msg.get_srcComponent()
                 self.progress("Additional vehicle connected, sysid=%u" % msg.get_srcSystem())
                 break
-            self.additional_connections.append(mav)
         except Exception:
             self.stop_additional_vehicle(sitl, mav)
             raise
@@ -4428,15 +4429,24 @@ class TestSuite(abc.ABC):
         so read them with mav.messages[...] if a wait might have consumed the
         stream first.
         """
-        for conn in self.additional_connections:
-            if conn is exclude:
-                continue
-            try:
-                while conn.recv_msg() is not None:
-                    pass
-            except Exception:  # noqa: BLE001
-                # a vehicle being torn down is not this method's problem
-                pass
+        if self.in_drain_mav:
+            return
+        # Parsing primary messages can call idle_hook() again. A nested
+        # drain would lose the original exclusion and steal its reply.
+        self.in_drain_mav = True
+        try:
+            for conn in (self.mav, *self.additional_connections):
+                if conn is None or conn is exclude:
+                    continue
+                try:
+                    while conn.recv_msg() is not None:
+                        pass
+                except OSError:
+                    if conn is self.mav:
+                        raise
+                    # A secondary can close while the primary is still receiving.
+        finally:
+            self.in_drain_mav = False
 
     class MessageHook():
         '''base class for objects that watch the message stream and check for
@@ -4702,37 +4712,28 @@ class TestSuite(abc.ABC):
         simulation'''
         if unparsed:
             return self.drain_mav_unparsed(quiet=quiet, mav=mav)
-        if mav is None:
+        if mav is None or mav is self:
             mav = self.mav
-        self.in_drain_mav = True
         count = 0
         tstart = time.monotonic()
-        timeout = 120
-        failed_to_drain = False
-        self.pause_SITL()
-        # sometimes we recv() when the process is likely to go away..
         old_autoreconnect = mav.autoreconnect
-        mav.autoreconnect = False
-        while True:
-            try:
-                receive_result = mav.recv_msg()
-            except Exception:
-                mav.autoreconnect = True
+        old_in_drain_mav = self.in_drain_mav
+        pause_primary = mav is self.mav
+        if pause_primary:
+            self.pause_SITL()
+        try:
+            self.in_drain_mav = True
+            mav.autoreconnect = False
+            while mav.recv_msg() is not None:
+                count += 1
+                if time.monotonic() - tstart > 120:
+                    raise NotAchievedException("Did not fully drain MAV within 120s")
+        finally:
+            mav.autoreconnect = old_autoreconnect
+            self.in_drain_mav = old_in_drain_mav
+            if pause_primary:
                 self.unpause_SITL()
-                raise
-            if receive_result is None:
-                break
-            count += 1
-            if time.monotonic() - tstart > timeout:
-                # ArduPilot can produce messages faster than we can
-                # consume them.  Until a better solution is found,
-                # just die if that seems to be the case:
-                failed_to_drain = True
-                quiet = False
-        mav.autoreconnect = old_autoreconnect
-        self.unpause_SITL()
         if quiet:
-            self.in_drain_mav = False
             return
         tdelta = time.monotonic() - tstart
         if tdelta == 0:
@@ -4742,11 +4743,6 @@ class TestSuite(abc.ABC):
 
         if not quiet:
             self.progress("Drained %u messages from mav (%s)" % (count, rate), send_statustext=False)
-
-        if failed_to_drain:
-            raise NotAchievedException("Did not fully drain MAV within %ss" % timeout)
-
-        self.in_drain_mav = False
 
     def do_timesync_roundtrip(self, quiet=False, timeout_in_wallclock=False, mav=None):
         if not quiet:
@@ -7504,7 +7500,6 @@ class TestSuite(abc.ABC):
             if connection.motors_armed():
                 self.progress("Motors ARMED")
                 return
-            self.drain_mav(self)
         raise AutoTestTimeoutException("Did not become armed")
 
     def disarm_vehicle(self, timeout=60, force=False, mav=None, target_sysid=None):
@@ -7565,9 +7560,6 @@ class TestSuite(abc.ABC):
 
             # Check the armed bit on the specific message received
             if msg.base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED:
-                # Still armed - if we are waiting for Instance 2, keep Instance 1 alive
-                if mav is not None and mav is not self and mav is not self.mav:
-                    self.drain_mav(self)
                 continue
 
             self.progress("DISARMED after %.2f seconds (allowed=%.2f)" %
