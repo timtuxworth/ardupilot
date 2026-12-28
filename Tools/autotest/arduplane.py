@@ -17138,8 +17138,8 @@ return update, 200
                 mean_turn_error = sum(turn_errors) / len(turn_errors)
                 self.progress("Heading error while target turning: mean %.1f deg max %.1f deg (%u samples)" % (
                     mean_turn_error, max(turn_errors), len(turn_errors)))
-            elif max_turn_heading_error_deg is not None:
-                raise NotAchievedException("Target never turned, cannot measure heading error")
+            elif max_turn_heading_error_deg is not None or max_roll_amplification is not None:
+                raise NotAchievedException("Target never turned, cannot measure the follower's turn tracking")
 
             # roll oscillation: how far the follower's roll strays from its own short-term average while
             # the target turns.  A follower that tracks a steady turn smoothly stays close to that average.
