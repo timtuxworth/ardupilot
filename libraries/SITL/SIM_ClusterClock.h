@@ -45,6 +45,7 @@ public:
     bool init(uint16_t cluster_id);
 
     // publish our simulated time and wait for members which are behind
+    // ends the process if it cannot join
     void sync(uint64_t sim_time_us);
 
 private:

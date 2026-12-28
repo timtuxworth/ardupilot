@@ -21,6 +21,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <time.h>
@@ -225,9 +226,9 @@ void ClusterClock::sync(uint64_t sim_time_us)
     const bool went_backwards = sim_time_us < last_sim_time_us;
     last_sim_time_us = sim_time_us;
     if ((!running || went_backwards) && !join(sim_time_us)) {
-        ::fprintf(stderr, "cluster: could not join, clock is not in step\n");
-        members = nullptr;
-        return;
+        // going on would hide that the clocks are not in step
+        ::fprintf(stderr, "cluster: could not join\n");
+        exit(1);
     }
 
     const int64_t time_us = int64_t(sim_time_us) + offset_us;

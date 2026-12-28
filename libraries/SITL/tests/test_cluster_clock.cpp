@@ -278,6 +278,32 @@ TEST_F(ClusterClockTest, NothingLeftOverFromKilledCluster)
     EXPECT_LT(taken_s, 0.8);
 }
 
+TEST_F(ClusterClockTest, ExitsIfItCannotJoin)
+{
+    // hold every lock, so that there is no place left
+    const int fd = open(path, O_RDWR);
+    ASSERT_NE(fd, -1);
+    struct flock lock {};
+    lock.l_type = F_WRLCK;
+    lock.l_whence = SEEK_SET;
+    ASSERT_EQ(fcntl(fd, F_SETLK, &lock), 0);
+
+    start_member(0, 0, 0);
+    int status = 0;
+    pid_t ended = 0;
+    const double start = now_s();
+    while (ended == 0 && now_s() - start < 20) {
+        ended = waitpid(pids[0], &status, WNOHANG);
+        usleep(1000);
+    }
+    ASSERT_EQ(ended, pids[0]);
+    pids[0] = 0;
+    close(fd);
+    EXPECT_TRUE(WIFEXITED(status));
+    EXPECT_EQ(WEXITSTATUS(status), 1);
+    EXPECT_EQ(elapsed[0], 0);
+}
+
 #endif  // AP_SIM_CLUSTERCLOCK_ENABLED
 
 AP_GTEST_MAIN()
