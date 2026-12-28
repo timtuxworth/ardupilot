@@ -16496,7 +16496,8 @@ return update, 200
         target_sitl = None
         target_mav = None
         target_sysid = 2
-        ex = None
+        target_arm_attempted = False
+        follower_arm_attempted = False
 
         try:
             # ------------------------------------------------------------
@@ -16669,6 +16670,7 @@ return update, 200
             #    ~250m from home until released
             # ------------------------------------------------------------
             self.start_subtest("Launch TARGET vehicle into AUTO (loiter near home)")
+            target_arm_attempted = True  # prearm timeout may attempt a diagnostic arm
             self.wait_ready_to_arm(mav=target_mav, target_sysid=target_sysid)
             self.load_mission_from_filepath(
                 os.path.join(testdir, self.current_test_name_directory, "ap1_target.txt"),
@@ -16685,6 +16687,7 @@ return update, 200
             # 5. Launch FOLLOWER into AUTO
             # ------------------------------------------------------------
             self.start_subtest("Launch FOLLOWER vehicle into AUTO")
+            follower_arm_attempted = True
             self.wait_ready_to_arm()
             self.load_mission_from_filepath(
                 os.path.join(testdir, self.current_test_name_directory, "ap1.txt"),
@@ -16929,7 +16932,6 @@ return update, 200
                 raise AutoTestTimeoutException(
                     "Follower failed to re-acquire moving target within %us" % ACQUIRE_TIME_S)
 
-            last_report = self.get_sim_time()
             converged_reported = False
             last_target_wp = 3
             last_wp_time = None
@@ -16946,130 +16948,106 @@ return update, 200
             last_report = tstart
             self.progress("Monitoring loop start: sim_time=%.1f" % tstart)
             while True:
-                try:
-                    # get_sim_time_cached(), never get_sim_time(), anywhere this test
-                    # polls.  get_sim_time() drains, and drain_mav() SIGSTOPs the SITL
-                    # process while it does so -- but only the primary vehicle's, since
-                    # that is the only one the suite knows about.  The target is not
-                    # paused and goes on flying, so every poll hands it simulated time
-                    # the follower never gets.  Poll often enough and the two vehicles
-                    # disagree about how much time has passed, the target draws away,
-                    # and the follower is failed for not keeping up with something it
-                    # was never given the chance to reach.  Do not change these back.
-                    if self.get_sim_time_cached() - tstart >= MISSION_TIMEOUT_S:
+                if self.get_sim_time_cached() - tstart >= MISSION_TIMEOUT_S:
+                    sep, ofs_err, follower_alt, target_alt = follow_offset_error_m()
+                    raise AutoTestTimeoutException(
+                        "Mission did not complete within %us: "
+                        "last_wp=%u final_wp=%u separation=%.1fm offset_error=%.1fm" % (
+                            MISSION_TIMEOUT_S, last_target_wp, final_wp, sep, ofs_err))
+                self.drain_all_pexpects()
+
+                # check for target waypoint advances
+                # cache, not the stream: the suite drains connections it
+                # is not waiting on, so a blocking wait elsewhere may have
+                # taken this message before we looked
+                while target_mav.recv_match(
+                        type='MISSION_CURRENT', blocking=False) is not None:
+                    pass
+                mav_wp = target_mav.messages.get('MISSION_CURRENT', None)
+                if mav_wp is not None and mav_wp.seq != last_target_wp:
+                    last_target_wp = mav_wp.seq
+                    last_wp_time = self.get_sim_time_cached()
+                    reports_since_wp = 0
+                    offset_violation_streak = 0
+                    distance_violation_streak = 0
+                    self.progress("TARGET reached waypoint %u (final_wp=%u)" % (mav_wp.seq, final_wp))
+                    if mav_wp.seq >= final_wp:
+                        self.progress("TARGET reached final waypoint, mission complete")
+                        break  # <-- normal successful exit
+
+                # print any statustext from follower as it arrives
+                st = self.mav.recv_match(type='STATUSTEXT', blocking=False)
+                if st is not None:
+                    self.progress("FOLLOWER: %s" % st.text)
+
+                # print any statustext from target
+                st_target = target_mav.recv_match(type='STATUSTEXT', blocking=False)
+                if st_target is not None:
+                    self.progress("TARGET: %s" % st_target.text)
+
+                # periodic distance report
+                now = self.get_sim_time_cached()
+                if now - last_report >= REPORT_INTERVAL_S:
+                    try:
                         sep, ofs_err, follower_alt, target_alt = follow_offset_error_m()
-                        raise AutoTestTimeoutException(
-                            "Mission did not complete within %us: "
-                            "last_wp=%u final_wp=%u separation=%.1fm offset_error=%.1fm" % (
-                                MISSION_TIMEOUT_S, last_target_wp, final_wp, sep, ofs_err))
-                    self.drain_all_pexpects()
-
-                    # check for target waypoint advances
-                    # cache, not the stream: the suite drains connections it
-                    # is not waiting on, so a blocking wait elsewhere may have
-                    # taken this message before we looked
-                    while target_mav.recv_match(
-                            type='MISSION_CURRENT', blocking=False) is not None:
-                        pass
-                    mav_wp = target_mav.messages.get('MISSION_CURRENT', None)
-                    if mav_wp is not None and mav_wp.seq != last_target_wp:
-                        last_target_wp = mav_wp.seq
-                        # cached: get_sim_time() would pause only this vehicle, letting the
-                        # target gain simulated time on it -- see the note above
-                        last_wp_time = self.get_sim_time_cached()
-                        reports_since_wp = 0
-                        offset_violation_streak = 0
-                        distance_violation_streak = 0
-                        self.progress("TARGET reached waypoint %u (final_wp=%u)" % (mav_wp.seq, final_wp))
-                        if mav_wp.seq >= final_wp:
-                            self.progress("TARGET reached final waypoint, mission complete")
-                            break  # <-- normal successful exit
-
-                    # print any statustext from follower as it arrives
-                    st = self.mav.recv_match(type='STATUSTEXT', blocking=False)
-                    if st is not None:
-                        self.progress("FOLLOWER: %s" % st.text)
-
-                    # print any statustext from target
-                    st_target = target_mav.recv_match(type='STATUSTEXT', blocking=False)
-                    if st_target is not None:
-                        self.progress("TARGET: %s" % st_target.text)
-
-                    # periodic distance report
-                    # cached: get_sim_time() would pause only this vehicle, letting the
-                    # target gain simulated time on it -- see the note above
-                    now = self.get_sim_time_cached()
-                    if now - last_report >= REPORT_INTERVAL_S:
-                        try:
-                            sep, ofs_err, follower_alt, target_alt = follow_offset_error_m()
-                        except AutoTestTimeoutException as e:
-                            self.progress("Distance report failed: %s" % str(e))
-                            last_report = now
-                            continue
-                        reports_since_wp += 1
-
-                        # settling window: relax threshold for first SETTLE_REPORTS
-                        # reports after each waypoint transition, and before the
-                        # first waypoint is reached
-                        settling = (last_wp_time is None or reports_since_wp <= SETTLE_REPORTS)
-                        effective_converge_m = OFFSET_CONVERGE_M * 3 if settling else OFFSET_CONVERGE_M
-
-                        self.progress(
-                            "Distance report: separation=%.1fm ideal=%.1fm "
-                            "offset_error=%.1fm (threshold=%.0fm) "
-                            "alt follower=%.1fm target=%.1fm diff=%.1fm" % (
-                                sep, IDEAL_OFFSET_M, ofs_err, effective_converge_m,
-                                follower_alt, target_alt, follower_alt - target_alt))
-
-                        if ofs_err <= OFFSET_CONVERGE_M and not converged_reported:
-                            self.progress("FOLLOWER within %.0fm of ideal offset (%.1fm error)" %
-                                          (OFFSET_CONVERGE_M, ofs_err))
-                            converged_reported = True
-
-                        if sep > MAX_FOLLOW_DISTANCE_M:
-                            distance_violation_streak += 1
-                            self.progress(
-                                "Follow distance %.1fm exceeds %.0fm "
-                                "(%u/%u consecutive)" % (
-                                    sep, MAX_FOLLOW_DISTANCE_M,
-                                    distance_violation_streak, DISTANCE_VIOLATION_STREAK))
-                            if distance_violation_streak >= DISTANCE_VIOLATION_STREAK:
-                                raise NotAchievedException(
-                                    "Follow distance %.1fm exceeds %.0fm for %u consecutive reports" % (
-                                        sep, MAX_FOLLOW_DISTANCE_M, distance_violation_streak))
-                        else:
-                            distance_violation_streak = 0
-
-                        if not settling and ofs_err > OFFSET_CONVERGE_M:
-                            offset_violation_streak += 1
-                            self.progress(
-                                "Offset error %.1fm exceeds threshold %.0fm "
-                                "(%u/%u consecutive)" % (
-                                    ofs_err, OFFSET_CONVERGE_M,
-                                    offset_violation_streak, OFFSET_VIOLATION_STREAK))
-                            if offset_violation_streak >= OFFSET_VIOLATION_STREAK:
-                                raise NotAchievedException(
-                                    "Follower offset error %.1fm exceeds threshold %.0fm "
-                                    "on leg to WP%u for %u consecutive reports" % (
-                                        ofs_err, OFFSET_CONVERGE_M, last_target_wp,
-                                        offset_violation_streak))
-                        else:
-                            offset_violation_streak = 0
-
+                    except AutoTestTimeoutException as e:
+                        self.progress("Distance report failed: %s" % str(e))
                         last_report = now
+                        continue
+                    reports_since_wp += 1
 
-                    time.sleep(DRAIN_INTERVAL_S)
+                    # settling window: relax threshold for first SETTLE_REPORTS
+                    # reports after each waypoint transition, and before the
+                    # first waypoint is reached
+                    settling = (last_wp_time is None or reports_since_wp <= SETTLE_REPORTS)
+                    effective_converge_m = OFFSET_CONVERGE_M * 3 if settling else OFFSET_CONVERGE_M
 
-                except Exception:
-                    # Not just NotAchievedException: AutoTestTimeoutException is a
-                    # sibling, not a subclass (both derive from ErrorException), and
-                    # both vehicles are armed for the entire loop above -- any
-                    # exception here needs the same disarm before it propagates, or
-                    # the follower is left armed for suite teardown to deal with.
-                    self.set_rc(7, 1000)
-                    self.disarm_vehicle(force=True)
-                    self.disarm_vehicle(mav=target_mav, force=True, target_sysid=target_sysid)
-                    raise
+                    self.progress(
+                        "Distance report: separation=%.1fm "
+                        "offset_error=%.1fm (threshold=%.0fm) "
+                        "alt follower=%.1fm target=%.1fm diff=%.1fm" % (
+                            sep, ofs_err, effective_converge_m,
+                            follower_alt, target_alt, follower_alt - target_alt))
+
+                    if ofs_err <= OFFSET_CONVERGE_M and not converged_reported:
+                        self.progress("FOLLOWER within %.0fm of commanded offset (%.1fm error)" %
+                                      (OFFSET_CONVERGE_M, ofs_err))
+                        converged_reported = True
+
+                    if sep > MAX_FOLLOW_DISTANCE_M:
+                        distance_violation_streak += 1
+                        self.progress(
+                            "Follow distance %.1fm exceeds %.0fm "
+                            "(%u/%u consecutive)" % (
+                                sep, MAX_FOLLOW_DISTANCE_M,
+                                distance_violation_streak, DISTANCE_VIOLATION_STREAK))
+                        if distance_violation_streak >= DISTANCE_VIOLATION_STREAK:
+                            raise NotAchievedException(
+                                "Follow distance %.1fm exceeds %.0fm for %u consecutive reports" % (
+                                    sep, MAX_FOLLOW_DISTANCE_M, distance_violation_streak))
+                    else:
+                        distance_violation_streak = 0
+
+                    if not settling and ofs_err > OFFSET_CONVERGE_M:
+                        offset_violation_streak += 1
+                        self.progress(
+                            "Offset error %.1fm exceeds threshold %.0fm "
+                            "(%u/%u consecutive)" % (
+                                ofs_err, OFFSET_CONVERGE_M,
+                                offset_violation_streak, OFFSET_VIOLATION_STREAK))
+                        if offset_violation_streak >= OFFSET_VIOLATION_STREAK:
+                            raise NotAchievedException(
+                                "Follower offset error %.1fm exceeds threshold %.0fm "
+                                "on leg to WP%u for %u consecutive reports" % (
+                                    ofs_err, OFFSET_CONVERGE_M, last_target_wp,
+                                    offset_violation_streak))
+                    else:
+                        offset_violation_streak = 0
+
+                    last_report = now
+
+                time.sleep(DRAIN_INTERVAL_S)
+
             self.progress("FOLLOWER successfully tracked target through mission")
 
             # ------------------------------------------------------------
@@ -17079,14 +17057,20 @@ return update, 200
             self.wait_text("PFollow: disabled", check_context=True, timeout=10)
             self.disarm_vehicle(force=True)
             self.disarm_vehicle(mav=target_mav, force=True, target_sysid=target_sysid)
-        except Exception as e:  # noqa: BLE001
-            self.print_exception_caught(e)
-            ex = e
+        except Exception:
+            if follower_arm_attempted:
+                try:
+                    self.disarm_vehicle(force=True)
+                except Exception as cleanup_error:  # noqa: BLE001
+                    self.progress("FOLLOWER cleanup failed: %s" % cleanup_error)
+            if target_arm_attempted:
+                try:
+                    self.disarm_vehicle(mav=target_mav, force=True, target_sysid=target_sysid)
+                except Exception as cleanup_error:  # noqa: BLE001
+                    self.progress("TARGET cleanup failed: %s" % cleanup_error)
+            raise
         finally:
             self.stop_additional_vehicle(target_sitl, target_mav)
-
-        if ex is not None:
-            raise ex
 
     def PreflightRebootComponent(self):
         '''Ensure that PREFLIGHT_REBOOT commands sent to components don't reboot Autopilot'''
