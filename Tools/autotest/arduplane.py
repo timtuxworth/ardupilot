@@ -16767,6 +16767,26 @@ return update, 200
             self.context_set_speedup(follow_speedup)
             self.progress("Both vehicles are now running at %ux" % follow_speedup)
 
+            # A vehicle stops while 1024 bytes are waiting on its serial0
+            # queue, so stop the streams this test does not read.
+            messages_to_keep = frozenset([
+                "ATTITUDE",
+                "GLOBAL_POSITION_INT",
+                "HEARTBEAT",
+                "MISSION_CURRENT",
+                "RC_CHANNELS",
+                "SYSTEM_TIME",
+            ])
+            for conn, sysid in (self.mav, self.sysid_thismav()), (target_mav, target_sysid):
+                for name in set(conn.messages) - messages_to_keep:
+                    message_id = getattr(mavutil.mavlink, "MAVLINK_MSG_ID_%s" % name, None)
+                    if message_id is None:
+                        continue
+                    # not acknowledged: a lost request only costs bandwidth
+                    conn.mav.command_long_send(
+                        sysid, 1, mavutil.mavlink.MAV_CMD_SET_MESSAGE_INTERVAL,
+                        0, message_id, -1, 0, 0, 0, 0, 0)
+
             def vehicle_separation_m():
                 follower_gpi = self.assert_receive_message(
                     'GLOBAL_POSITION_INT', timeout=5)
