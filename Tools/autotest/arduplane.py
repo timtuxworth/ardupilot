@@ -16483,7 +16483,7 @@ return update, 200
         # has stopped closing rather than merely being slow about it
         NO_PROGRESS_S = 60
         PROGRESS_MARGIN_M = 5
-        FOLLOWER_STREAMRATE_HZ = 4  # see set_streamrate() call below
+        TCP_STREAMRATE_HZ = 4  # see set_streamrate() call below
         # Wall-clock gap between reads.  A vehicle stops itself once 1024
         # bytes are waiting on its serial0 queue, and at fifteen times
         # realtime the two vehicles produce that in a few milliseconds, so
@@ -16502,6 +16502,10 @@ return update, 200
             # ------------------------------------------------------------
             # 1. Configure the PRIMARY autotest vehicle as the FOLLOWER
             # ------------------------------------------------------------
+            # Mission upload ACKs can be dropped when SERIAL0 is busy.
+            # Set up both vehicles at a lower rate, then accelerate the flight.
+            follow_speedup = self.speedup
+            self.context_set_speedup(5)
             self.progress("Configuring primary vehicle as FOLLOWER")
             self.install_applet_script_context("plane_follow.lua")
             self.install_script_module_context(
@@ -16568,7 +16572,7 @@ return update, 200
             # how much time has passed and the target flies away from a
             # follower that cannot catch what it can no longer see moving.
             # This test reads position every few seconds, so ask for less.
-            self.set_streamrate(FOLLOWER_STREAMRATE_HZ)
+            self.set_streamrate(TCP_STREAMRATE_HZ)
 
             # ------------------------------------------------------------
             # 2. Start the TARGET (sysid=2, instance 1)
@@ -16588,6 +16592,10 @@ return update, 200
                     "AIRSPEED_MIN": AIRSPEED_MIN,
                     "AIRSPEED_MAX": AIRSPEED_MAX,
                     "AIRSPEED_CRUISE": TARGET_AIRSPEED_CRUISE,
+                    # Keep the control link free for command and mission replies.
+                    **{f"MAV1_{stream}": TCP_STREAMRATE_HZ for stream in
+                       ("RAW_SENS", "EXT_STAT", "RC_CHAN", "RAW_CTRL",
+                        "POSITION", "EXTRA1", "EXTRA2", "EXTRA3")},
                     # MAVn_ params are numbered by MAVLink channel, in
                     # serial-port order: SERIAL0=MAV1, SERIAL1=MAV2,
                     # SERIAL2=MAV3, SERIAL5=MAV4.  We want position and
@@ -16687,6 +16695,17 @@ return update, 200
             self.change_mode("AUTO")
             self.arm_vehicle()
             wait_airborne(self.mav, "FOLLOWER")
+
+            for _ in range(3):
+                target_mav.mav.param_set_send(target_sysid, target_mav.target_component,
+                                              b"SIM_SPEEDUP", follow_speedup,
+                                              mavutil.mavlink.MAV_PARAM_TYPE_REAL32)
+                if self.get_parameter("SIM_SPEEDUP", mav=target_mav) == follow_speedup:
+                    break
+            else:
+                raise NotAchievedException("Could not set TARGET SIM_SPEEDUP to %u" % follow_speedup)
+            self.context_set_speedup(follow_speedup)
+            self.progress("Both vehicles are now running at %ux" % follow_speedup)
 
             def vehicle_separation_m():
                 follower_gpi = self.assert_receive_message(
@@ -18521,6 +18540,7 @@ return update, 200
             self.ScriptedArmingChecksApplet,
             self.ScriptedArmingChecksAppletEStop,
             self.ScriptedArmingChecksAppletRally,
+            Test(self.PlaneFollowApplet, speedup=15),
             self.AVAILABLE_MODES,
             self.MAVLinkCommandRejections,
             self.MAV_CMD_GUIDED_CHANGE_HEADING,
@@ -18858,7 +18878,6 @@ return update, 200
             self.DO_CHANGE_ALTITUDE,
             self.SET_POSITION_TARGET_GLOBAL_INT_for_altitude,
             self.PlaneFollowAppletSanity,
-            Test(self.PlaneFollowApplet, speedup=15),
             self.PlaneFollowAppletFollowOff,
             self.PreflightRebootComponent,
             self.PreflightRebootROMBootloader,
