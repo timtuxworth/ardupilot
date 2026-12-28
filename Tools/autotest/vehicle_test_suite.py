@@ -4754,6 +4754,8 @@ class TestSuite(abc.ABC):
             tstart = self.get_sim_time(mav=mav)
         timesync_cookie = (self.timesync_number << 32) | conn.source_system
         conn.mav.timesync_send(0, timesync_cookie)
+        secondary = conn in self.additional_connections
+        next_retry = time.monotonic() + 0.05
         while True:
             if timeout_in_wallclock:
                 now = time.monotonic()
@@ -4761,7 +4763,13 @@ class TestSuite(abc.ABC):
                 now = self.get_sim_time_cached(mav=mav)
             if now - tstart > 5:
                 raise AutoTestTimeoutException("Did not get timesync response")
-            m = conn.recv_match(type='TIMESYNC', blocking=True, timeout=1)
+            # SITL drops a request when its serial transmit queue is full.
+            # At accelerated speed keep servicing both connections and retry
+            # the same cookie within the secondary's simulation-time budget.
+            if secondary and time.monotonic() >= next_retry:
+                conn.mav.timesync_send(0, timesync_cookie)
+                next_retry = time.monotonic() + 0.05
+            m = conn.recv_match(type='TIMESYNC', blocking=True, timeout=0.05 if secondary else 1)
             if not quiet:
                 self.progress("Received: %s" % str(m))
             if m is None:
@@ -12353,10 +12361,22 @@ class TestSuite(abc.ABC):
     def assert_fetch_mission_item_int(self, target_system, target_component, seq, mission_type, mav=None):
         if mav is None:
             mav = self.mav
-        mav.mav.mission_request_int_send(target_system,
-                                         target_component,
-                                         seq,
-                                         mission_type)
+        if mav in self.additional_connections:
+            # A reply may be dropped if SERIAL0 is busy. Ignore delayed
+            # replies to earlier requests while retrying the current item.
+            deadline = time.monotonic() + 1
+            next_request = 0
+            while time.monotonic() < deadline:
+                if time.monotonic() >= next_request:
+                    mav.mav.mission_request_int_send(target_system, target_component, seq, mission_type)
+                    next_request = time.monotonic() + 0.1
+                m = mav.recv_match(type='MISSION_ITEM_INT', blocking=True, timeout=0.05)
+                if m is None or m.mission_type != mission_type or m.seq != seq:
+                    continue
+                if (m.target_system, m.target_component) == (mav.source_system, mav.source_component):
+                    return m
+            raise NotAchievedException("Did not receive MISSION_ITEM_INT %u from SYSID %u" % (seq, target_system))
+        mav.mav.mission_request_int_send(target_system, target_component, seq, mission_type)
         m = self.assert_receive_message(
             'MISSION_ITEM_INT',
             condition=f'MISSION_ITEM_INT.mission_type=={mission_type}',
@@ -12370,12 +12390,12 @@ class TestSuite(abc.ABC):
         if m.seq != seq:
             raise NotAchievedException("Received waypoint is out of sequence (want=%u got=%u)" %
                                        (seq, m.seq))
-        if m.target_system != self.mav.source_system:
+        if m.target_system != mav.source_system:
             raise NotAchievedException("Wrong target system (want=%u got=%u)" %
-                                       (self.mav.source_system, m.target_system))
-        if m.target_component != self.mav.source_component:
+                                       (mav.source_system, m.target_system))
+        if m.target_component != mav.source_component:
             raise NotAchievedException("Wrong target component (want=%u got=%u)" %
-                                       (self.mav.source_component, m.target_component))
+                                       (mav.source_component, m.target_component))
         return m
 
     def download_using_mission_protocol(self,
@@ -12390,13 +12410,15 @@ class TestSuite(abc.ABC):
             mav = self.mav
         self.progress("Sending mission_request_list")
         tstart = self.get_sim_time(mav=mav)
-        mav.mav.mission_request_list_send(target_system,
-                                          target_component,
-                                          mission_type)
+        secondary = mav in self.additional_connections
+        next_request = 0
         while True:
             if self.get_sim_time_cached(mav=mav) - tstart > timeout:
                 raise NotAchievedException("Did not get MISSION_COUNT packet")
-            m = mav.recv_match(blocking=True, timeout=0.2)
+            if time.monotonic() >= next_request:
+                mav.mav.mission_request_list_send(target_system, target_component, mission_type)
+                next_request = time.monotonic() + 0.1 if secondary else math.inf
+            m = mav.recv_match(blocking=True, timeout=0.05 if secondary else 0.2)
             if m is None:
                 # a quiet 0.2s of wall clock is not a failure - the
                 # vehicle may legitimately be busy (e.g. writing a
@@ -12413,7 +12435,7 @@ class TestSuite(abc.ABC):
                 raise NotAchievedException("Received MISSION_ACK while waiting for MISSION_COUNT")
             if m.get_type() != 'MISSION_COUNT':
                 continue
-            if m.target_component != mav.source_system:
+            if (m.target_system, m.target_component) != (mav.source_system, mav.source_component):
                 continue
             if m.mission_type != mission_type:
                 raise NotAchievedException("Mission count response of incorrect type")
