@@ -17093,7 +17093,12 @@ return update, 200
                     # reports after each waypoint transition, or before the
                     # first waypoint is reached
                     settling = (last_wp_time is None or reports_since_wp <= SETTLE_REPORTS)
-                    limit = "settling, not checked" if settling else "limit %.0fm" % OFFSET_CONVERGE_M
+                    if not enforce_offset:
+                        limit = "not checked"
+                    elif settling:
+                        limit = "settling, not checked"
+                    else:
+                        limit = "limit %.0fm" % OFFSET_CONVERGE_M
 
                     self.progress(
                         "Distance report: separation=%.1fm "
