@@ -4686,24 +4686,18 @@ class TestSuite(abc.ABC):
         """
         Returns the MAVLink connection object (the one with recv_match).
         """
-        # 1. Resolve the starting point
         if mav is None or mav == self:
             conn = self.mav
         else:
             conn = mav
 
-        # 2. Logic: We want the object that HAS recv_match.
-        # If 'conn' has it, we are done.
         if hasattr(conn, 'recv_match'):
             return conn
 
-        # 3. If 'conn' DOES NOT have recv_match, but has a '.mav' attribute
-        # (e.g., we were passed 'self' and it returned something weird), check that.
+        # a test suite, rather than a connection
         if hasattr(conn, 'mav') and hasattr(conn.mav, 'recv_match'):
             return conn.mav
 
-        # 4. Final fallback: if we are at the protocol level (MAVLink object),
-        # it usually has no way back to the connection.
         return conn
 
     def drain_mav(self, mav=None, unparsed=False, quiet=True):
@@ -7516,7 +7510,6 @@ class TestSuite(abc.ABC):
         self.progress("Disarming motors with MAVLink cmd")
         p2 = 21196 if force else 0
 
-        # Pass 'mav' so the command goes to the correct IP/Port/SysID
         self.run_cmd(
             mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM,
             p1=0,  # DISARM
@@ -7525,7 +7518,6 @@ class TestSuite(abc.ABC):
             target_sysid=target_sysid,
             mav=mav
         )
-        # Ensure wait_disarmed is also updated to accept 'mav'
         self.wait_disarmed(mav=mav)
 
     def disarm_vehicle_expect_fail(self):
@@ -8820,8 +8812,8 @@ class TestSuite(abc.ABC):
                 quiet=False,
                 mav=None):
         mav = self.get_connection(mav)
-        if mav is self.mav:
-            self.drain_mav()
+        # so that an old COMMAND_ACK is not taken for the reply
+        self.drain_mav(mav=mav)
         self.get_sim_time(mav=self.command_clock_connection(mav))
         self.send_cmd(command,
                       p1,
@@ -8895,7 +8887,7 @@ class TestSuite(abc.ABC):
                                          target_compid,
                                          seq)
         if check_afterwards:
-            self.wait_current_waypoint(seq, timeout=10)
+            self.wait_current_waypoint(seq, timeout=10, mav=mav)
 
     def set_current_waypoint(self, seq, target_sysid=1, target_compid=1, check_afterwards=True, mav=None):
         return self.set_current_waypoint_using_mission_set_current(
@@ -10665,15 +10657,17 @@ class TestSuite(abc.ABC):
         if seq != wpnum:
             raise NotAchievedException("Incorrect current wp")
 
-    def wait_current_waypoint(self, wpnum, timeout=70):
-        tstart = self.get_sim_time()
+    def wait_current_waypoint(self, wpnum, timeout=70, mav=None):
+        mav = self.get_connection(mav)
+        clock_mav = self.command_clock_connection(mav)
+        tstart = self.get_sim_time(mav=clock_mav)
         while True:
-            if self.get_sim_time() - tstart > timeout:
+            if self.get_sim_time(mav=clock_mav) - tstart > timeout:
                 raise AutoTestTimeoutException("Did not get wanted current waypoint")
-            seq = self.mav.waypoint_current()
+            seq = mav.waypoint_current()
             wp_dist = None
             try:
-                wp_dist = self.mav.messages['NAV_CONTROLLER_OUTPUT'].wp_dist
+                wp_dist = mav.messages['NAV_CONTROLLER_OUTPUT'].wp_dist
             except (KeyError, AttributeError):
                 pass
             self.progress("Waiting for wp=%u current=%u dist=%sm" % (wpnum, seq, wp_dist))
