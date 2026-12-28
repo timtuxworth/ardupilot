@@ -16442,6 +16442,7 @@ return update, 200
 
     def PlaneFollowApplet(self):
         '''Test plane_follow.lua applet against a second live SITL target'''
+        FOLL_OFS_TYPE = 0  # north/east/down
         FOLL_OFS_X = 50
         FOLL_OFS_Y = 0
         FOLL_OFS_Z = -10
@@ -16460,7 +16461,10 @@ return update, 200
         # target is flying slower than the speed the follower can reach.
         TARGET_AIRSPEED_CRUISE = 22
         MAX_FOLLOW_DISTANCE_M = FOLL_OFS_X + 400
-        OFFSET_CONVERGE_M = 30      # report when within this of ideal offset
+        OFFSET_CONVERGE_M = 30
+        # The target cannot hold a fixed heading during the staging loiter.
+        # Require the full tracking tolerance after releasing it onto a leg.
+        LOITER_ACQUIRE_M = 60
         # OFFSET_VIOLATION_STREAK/DISTANCE_VIOLATION_STREAK: consecutive
         # over-threshold reports required before failing; absorbs one-off
         # timing/CPU-contention blips on loaded CI runners without masking
@@ -16469,16 +16473,8 @@ return update, 200
         DISTANCE_VIOLATION_STREAK = 2
         REPORT_INTERVAL_S = 5       # periodic distance reports
         MISSION_TIMEOUT_S = 1200    # max time to allow mission to run
-        # "acquired" has to mean the same tolerance the mission monitoring
-        # below goes on to enforce, otherwise the wait hands over while still
-        # outside it and the monitoring fails the run for a gap the follower
-        # was never given the chance to close.  That has to bound both sides:
-        # sitting on top of the target is as far out of station as trailing
-        # too far back, and releasing from there is worse -- the target
-        # accelerates away from a follower that has nowhere to go but back.
-        IDEAL_OFFSET_M = math.sqrt(FOLL_OFS_X**2 + FOLL_OFS_Y**2 + FOLL_OFS_Z**2)
         ACQUIRE_TIME_S = 120
-        # a follower that is still closing keeps beating its best separation;
+        # a follower that is still closing keeps beating its best offset error;
         # NO_PROGRESS_S without doing so by at least PROGRESS_MARGIN_M means it
         # has stopped closing rather than merely being slow about it
         NO_PROGRESS_S = 60
@@ -16533,6 +16529,7 @@ return update, 200
                 "AIRSPEED_CRUISE": AIRSPEED_CRUISE,
                 "FOLL_ENABLE": 1,
                 "FOLL_SYSID": target_sysid,
+                "FOLL_OFS_TYPE": FOLL_OFS_TYPE,
                 "FOLL_OFS_X": FOLL_OFS_X,
                 "FOLL_OFS_Y": FOLL_OFS_Y,
                 "FOLL_OFS_Z": FOLL_OFS_Z,
@@ -16782,9 +16779,11 @@ return update, 200
                     target_gpi.lon * 1e-7,
                 )
                 separation = self.get_distance(follower_loc, target_loc)
-                offset_error = abs(separation - IDEAL_OFFSET_M)
-                follower_alt = follower_gpi.relative_alt * 1e-3
-                target_alt = target_gpi.relative_alt * 1e-3
+                expected_loc = self.offset_location_ne(target_loc, FOLL_OFS_X, FOLL_OFS_Y)
+                follower_alt = follower_gpi.alt * 1e-3
+                target_alt = target_gpi.alt * 1e-3
+                vertical_error = follower_alt - (target_alt - FOLL_OFS_Z)
+                offset_error = math.hypot(self.get_distance(follower_loc, expected_loc), vertical_error)
                 return separation, offset_error, follower_alt, target_alt
 
             # ------------------------------------------------------------
@@ -16797,34 +16796,24 @@ return update, 200
             self.progress("Waiting %us for follower to acquire loitering target" %
                           ACQUIRE_TIME_S)
 
-            self.progress("Waiting for follower to acquire loitering target (within %.0fm of the %.0fm offset)" % (
-                OFFSET_CONVERGE_M, IDEAL_OFFSET_M))
+            self.progress("Waiting for follower to get within %.0fm of the loitering offset" % LOITER_ACQUIRE_M)
             tstart = self.get_sim_time()
-            last_update = self.get_sim_time()
+            last_update = tstart
+            # Poll cached time once both vehicles are flying. get_sim_time()
+            # pauses only the primary while draining, and the two clocks drift.
 
             while True:
-                # get_sim_time_cached(), never get_sim_time(), anywhere this test
-                # polls.  get_sim_time() drains, and drain_mav() SIGSTOPs the SITL
-                # process while it does so -- but only the primary vehicle's, since
-                # that is the only one the suite knows about.  The target is not
-                # paused and goes on flying, so every poll hands it simulated time
-                # the follower never gets.  Poll often enough and the two vehicles
-                # disagree about how much time has passed, the target draws away,
-                # and the follower is failed for not keeping up with something it
-                # was never given the chance to reach.  Do not change these back.
                 if self.get_sim_time_cached() - tstart > ACQUIRE_TIME_S:
                     raise AutoTestTimeoutException(
                         "Follower failed to acquire loitering target within %us" % ACQUIRE_TIME_S)
                 self.drain_all_pexpects()
-                # cached: get_sim_time() would pause only this vehicle, letting the
-                # target gain simulated time on it -- see the note above
                 now = self.get_sim_time_cached()
                 sep, ofs_err, follower_alt, target_alt = follow_offset_error_m()
                 if now - last_update >= 5:
                     self.progress("Acquiring: separation=%.1fm offset_error=%.1fm (%.0fs elapsed)" % (
                         sep, ofs_err, now - tstart))
                     last_update = now
-                if abs(sep - IDEAL_OFFSET_M) <= OFFSET_CONVERGE_M:
+                if ofs_err <= LOITER_ACQUIRE_M:
                     self.progress("Follower acquired target: separation=%.1fm offset_error=%.1fm after %.0fs" % (
                         sep, ofs_err, now - tstart))
                     break
@@ -16868,49 +16857,35 @@ return update, 200
             # and say so, rather than reporting it as a failure to follow.
             target_tstart = self.get_sim_time(mav=target_mav)
             last_acquire_report = tstart
-            best_sep = None
-            best_sep_time = tstart
-            # get_sim_time_cached(), never get_sim_time(), anywhere this test
-            # polls.  get_sim_time() drains, and drain_mav() SIGSTOPs the SITL
-            # process while it does so -- but only the primary vehicle's, since
-            # that is the only one the suite knows about.  The target is not
-            # paused and goes on flying, so every poll hands it simulated time
-            # the follower never gets.  Poll often enough and the two vehicles
-            # disagree about how much time has passed, the target draws away,
-            # and the follower is failed for not keeping up with something it
-            # was never given the chance to reach.  Do not change these back.
+            best_error = None
+            best_error_time = tstart
             while self.get_sim_time_cached() - tstart < ACQUIRE_TIME_S:
                 self.drain_all_pexpects()
                 sep, ofs_err, follower_alt, target_alt = follow_offset_error_m()
-                if abs(sep - IDEAL_OFFSET_M) <= OFFSET_CONVERGE_M:
-                    # cached: get_sim_time() would pause only this vehicle,
-                    # letting the target gain simulated time on it -- see the
-                    # note above
+                if ofs_err <= OFFSET_CONVERGE_M:
                     self.progress(
                         "Follower re-acquired moving target: "
                         "separation=%.1fm offset_error=%.1fm after %.0fs" % (
                             sep, ofs_err, self.get_sim_time_cached() - tstart))
                     break
-                # cached: get_sim_time() would pause only this vehicle, letting the
-                # target gain simulated time on it -- see the note above
                 now = self.get_sim_time_cached()
-                # A follower that is closing will keep improving on its best
-                # separation.  One that has stopped closing altogether -- for
+                # A follower that is closing on the commanded offset will
+                # keep reducing its best offset error.  One that has stopped closing altogether -- for
                 # instance holding the target's heading and flying alongside
                 # rather than turning toward it -- will not, and would
                 # otherwise sit here until the timeout and report only that
                 # 120s had passed.  Say which of the two happened.
-                if best_sep is None or sep < best_sep - PROGRESS_MARGIN_M:
-                    best_sep = sep
-                    best_sep_time = now
-                elif now - best_sep_time > NO_PROGRESS_S:
+                if best_error is None or ofs_err < best_error - PROGRESS_MARGIN_M:
+                    best_error = ofs_err
+                    best_error_time = now
+                elif now - best_error_time > NO_PROGRESS_S:
                     follower_elapsed = now - tstart
-                    target_elapsed = self.get_sim_time(mav=target_mav) - target_tstart
+                    target_elapsed = self.get_sim_time_cached(mav=target_mav) - target_tstart
                     skew = target_elapsed / follower_elapsed if follower_elapsed > 0 else 0
                     raise NotAchievedException(
-                        "Follower stopped closing on the target: separation "
+                        "Follower stopped closing on the offset: error "
                         "%.1fm, no improvement on its best of %.1fm for %us "
-                        "(wanted within %.0fm of the %.0fm offset). In that "
+                        "(wanted within %.0fm of the commanded offset). In that "
                         "time the target's clock advanced %.0fs against the "
                         "follower's %.0fs (%.2fx). The two vehicles are "
                         "separate processes with nothing tying their clocks "
@@ -16918,15 +16893,14 @@ return update, 200
                         "the follower's covers ground the follower is never "
                         "given the time to cover: anything much above 1.0x "
                         "here is that, not a failure to follow" % (
-                            sep, best_sep, NO_PROGRESS_S,
-                            OFFSET_CONVERGE_M, IDEAL_OFFSET_M,
+                            ofs_err, best_error, NO_PROGRESS_S, OFFSET_CONVERGE_M,
                             target_elapsed, follower_elapsed, skew))
                 if now - last_acquire_report > REPORT_INTERVAL_S:
                     last_acquire_report = now
                     self.progress(
                         "Re-acquiring: separation=%.1fm offset_error=%.1fm "
                         "best=%.1fm elapsed=%.0fs" % (
-                            sep, ofs_err, best_sep, now - tstart))
+                            sep, ofs_err, best_error, now - tstart))
                 time.sleep(DRAIN_INTERVAL_S)
             else:
                 raise AutoTestTimeoutException(
