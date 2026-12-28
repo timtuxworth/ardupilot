@@ -16996,7 +16996,7 @@ return update, 200
             last_wobble_change = None
             wobble_high = False
             last_heading_sample = None
-            last_attitude_ms = (None, None)
+            last_sample_ms = (None,) * 4
             converged_reported = False
             last_target_wp = 3
             last_wp_time = None
@@ -17051,18 +17051,19 @@ return update, 200
                     while target_mav.recv_match(type='ATTITUDE', blocking=False) is not None:
                         pass
                     target_att = target_mav.messages.get('ATTITUDE', None)
-                    attitude_ms = tuple(att.time_boot_ms if att is not None else None
-                                        for att in (follower_att, target_att))
-                    # both must have been updated since the last sample
-                    fresh = all(ms is not None and ms != last_ms
-                                for ms, last_ms in zip(attitude_ms, last_attitude_ms))
-                    if fresh and follower_gpi is not None and target_gpi is not None:
-                        last_attitude_ms = attitude_ms
+                    sample_ms = tuple(m.time_boot_ms if m is not None else None
+                                      for m in (follower_att, target_att, follower_gpi, target_gpi))
+                    # all must have been updated since the last sample
+                    if all(ms is not None and ms != last_ms
+                           for ms, last_ms in zip(sample_ms, last_sample_ms)):
+                        last_sample_ms = sample_ms
                         heading_samples.append((now, target_gpi.hdg * 0.01, follower_gpi.hdg * 0.01,
                                                 math.degrees(follower_att.roll), math.degrees(target_att.roll)))
                         last_heading_sample = now
                     elif now - (last_heading_sample or tstart) > HEADING_SAMPLE_TIMEOUT_S:
-                        raise NotAchievedException("No new ATTITUDE from both vehicles for %us" % HEADING_SAMPLE_TIMEOUT_S)
+                        raise NotAchievedException(
+                            "No new ATTITUDE and GLOBAL_POSITION_INT from both vehicles for %us" %
+                            HEADING_SAMPLE_TIMEOUT_S)
 
                 # make the target's roll ring by alternating its roll limit
                 if lead_roll_wobble_deg and (last_wobble_change is None or
