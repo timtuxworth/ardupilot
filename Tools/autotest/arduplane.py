@@ -16267,6 +16267,9 @@ return update, 200
         DRAIN_INTERVAL_S = 0.005
         SETTLE_REPORTS = 4          # number of distance reports after a waypoint before checking the offset
 
+        # keeps the clocks of both vehicles in step; unique to this process
+        cluster_arg = '--cluster=%u' % (os.getpid() % 65536)
+
         target_sitl = None
         target_mav = None
         target_sysid = 2
@@ -16322,7 +16325,7 @@ return update, 200
 
             # restart the primary vehicle with serial5 on multicast;
             # this restarts SITL, so the script loads on this boot
-            self.customise_SITL_commandline(['--serial5=mcast:'])
+            self.customise_SITL_commandline(['--serial5=mcast:', cluster_arg])
             self.progress("SIM_SPEEDUP after restart = %f" % self.get_parameter("SIM_SPEEDUP"))
             self.set_parameter("MAV4_OPTIONS", 2)   # now the param exists
 
@@ -16362,7 +16365,7 @@ return update, 200
                 rundir=self.buildlogs_path('PlaneFollowApplet-target'),
                 defaults_filepath=os.path.join(
                     util.reltopdir('Tools/autotest/models'), 'plane.parm'),
-                customisations=['--serial5=mcast:'],
+                customisations=['--serial5=mcast:', cluster_arg],
                 param_defaults={
                     **(target_params or {}),
                     "SERIAL5_PROTOCOL": 2,
@@ -18395,8 +18398,8 @@ return update, 200
             self.ScriptedArmingChecksApplet,
             self.ScriptedArmingChecksAppletEStop,
             self.ScriptedArmingChecksAppletRally,
-            Test(self.PlaneFollowApplet, speedup=30),
-            Test(self.PlaneFollowAppletTurnOffset, speedup=10),
+            Test(self.PlaneFollowApplet, speedup=100),
+            Test(self.PlaneFollowAppletTurnOffset, speedup=100),
             self.AVAILABLE_MODES,
             self.MAVLinkCommandRejections,
             self.MAV_CMD_GUIDED_CHANGE_HEADING,
