@@ -41,6 +41,7 @@
 #include "SIM_Topotek.h"
 #include "SIM_Viewpro.h"
 #include "SIM_Mount.h"
+#include "SIM_ClusterClock.h"
 
 #define MAX_SIM_INSTANCES 16
 
@@ -68,6 +69,13 @@ public:
     /*
       set instance number
      */
+#if AP_SIM_CLUSTERCLOCK_ENABLED
+    // keep our clock in step with other processes using the same ID
+    bool set_cluster(uint16_t cluster_id) {
+        return cluster_clock.init(cluster_id);
+    }
+#endif  // AP_SIM_CLUSTERCLOCK_ENABLED
+
     void set_instance(uint8_t _instance) {
         instance = _instance;
         // register at 0 whatever our instance number is: there is only
@@ -295,6 +303,9 @@ protected:
     uint32_t last_fps_report_ms;
     float achieved_rate_hz;  // achieved speedup rate
     int64_t sleep_debt_us;
+#if AP_SIM_CLUSTERCLOCK_ENABLED
+    ClusterClock cluster_clock;
+#endif  // AP_SIM_CLUSTERCLOCK_ENABLED
     uint32_t last_frame_count;
     uint8_t instance;
     const char *autotest_dir;
