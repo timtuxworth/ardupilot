@@ -94,7 +94,6 @@ assert(param:add_table(PARAM_TABLE_KEY, PARAM_TABLE_PREFIX, 30), 'could not add 
 FOLL_ALT_TYPE = Parameter('FOLL_ALT_TYPE')
 FOLL_SYSID = Parameter('FOLL_SYSID')
 FOLL_OFS_Y = Parameter('FOLL_OFS_Y')
-FOLL_DIST_MAX = Parameter('FOLL_DIST_MAX')
 local foll_sysid = FOLL_SYSID:get()
 local foll_ofs_y = FOLL_OFS_Y:get()
 local foll_alt_type = FOLL_ALT_TYPE:get()
@@ -880,27 +879,13 @@ function Update()
    if target_location == nil or target_location_offset == nil or
       target_velocity == nil or target_velocity_offset == nil or current_target == nil or
       simulate_failure.telemetry then
-      -- work out why the target is unusable, so the operator can tell radio
-      -- silence apart from a rejected estimate. Only actually evaluated
-      -- where consumed below (on final failure, or at most every 2s for the
-      -- lost-target warning), not every Update() cycle the target is lost.
       local function lost_reason()
          if simulate_failure.telemetry then
             return "simulated telemetry failure"
-         elseif not follow:have_target() then
-            -- no GLOBAL_POSITION_INT/FOLLOW_TARGET from FOLL_SYSID within the
-            -- AP_Follow timeout: genuine loss of telemetry
-            return "no telemetry"
          elseif target_location == nil or target_location_offset == nil or
                 target_velocity == nil or target_velocity_offset == nil then
-            -- telemetry is fresh but AP_Follow has invalidated its estimate.
-            -- This is almost always the target being further away than
-            -- FOLL_DIST_MAX (it can also mean we have no position estimate of
-            -- our own, but ahrs:get_location() was checked above)
-            return string.format("beyond FOLL_DIST_MAX %.0fm", FOLL_DIST_MAX:get() or 0)
+            return "follow estimate unavailable"
          else
-            -- AP_Follow data is all good: the vehicle itself has no navigation
-            -- target (e.g. mode change away from GUIDED)
             return "no vehicle nav target"
          end
       end
