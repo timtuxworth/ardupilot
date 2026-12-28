@@ -155,7 +155,10 @@ void SITL_State::_usage(void)
            "\t--irlock-port PORT       set port num for irlock\n"
            "\t--start-time TIMESTR     set simulation start time in UNIX timestamp\n"
            "\t--sysid ID               set MAV_SYSID\n"
+#if AP_SIM_CLUSTERCLOCK_ENABLED
            "\t--cluster ID             keep the clock in step with other SITL processes using this ID (0 to 65535)\n"
+           "\t                         no effect with simulators which set the time themselves, such as X-Plane\n"
+#endif  // AP_SIM_CLUSTERCLOCK_ENABLED
            "\t--slave number           set the number of JSON slaves\n"
            "\t--use_sim_time <true|false>  use ROS2 simulation clock for DDS topics. Defaults to false\n"
         );
