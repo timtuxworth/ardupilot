@@ -56,6 +56,9 @@ private:
     // wall-clock time without a sign of life before going on without a member.
     // Must be well under the 2 seconds of the SITL watchdog
     static constexpr uint64_t STALLED_US = 1000000;
+    // wall-clock time between two looks at the others after which we were
+    // probably stopped ourselves, so their silence proves nothing
+    static constexpr uint64_t WATCH_GAP_US = 100000;
     // wall-clock time to wait for another process which is joining
     static constexpr uint64_t JOIN_TIMEOUT_US = 500000;
 
@@ -68,7 +71,7 @@ private:
     // all fields are accessed with atomic operations
     struct alignas(64) Member {
         uint32_t state;
-        uint32_t sign_of_life;  // changes whenever the member is not stopped
+        uint32_t sign_of_life;  // changes while the member's clock runs or waits for others
         int64_t time_us;        // cluster time
     };
 
@@ -90,6 +93,7 @@ private:
     // the last sign of life seen from each member, and when it was first seen
     uint32_t last_sign[MAX_MEMBERS];
     uint64_t last_sign_us[MAX_MEMBERS];
+    uint64_t last_watch_us;
 };
 
 }

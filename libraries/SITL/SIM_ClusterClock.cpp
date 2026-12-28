@@ -166,7 +166,9 @@ void ClusterClock::drop_if_gone(uint8_t index, uint64_t silent_us)
         lock_byte(index, F_UNLCK);
         return;
     }
-    if (silent_us > STALLED_US) {
+    // a new process may have taken its place since we looked
+    if (silent_us > STALLED_US &&
+        __atomic_load_n(&member.sign_of_life, __ATOMIC_ACQUIRE) == last_sign[index]) {
         // stopped, for example in a debugger. It joins again when it continues
         ::printf("cluster: going on without member %u\n", unsigned(index));
         uint32_t expected = State::RUNNING;
@@ -182,6 +184,8 @@ void ClusterClock::wait_for_others(int64_t time_us)
 {
     while (true) {
         const uint64_t now_us = wall_time_us();
+        const bool was_stopped = now_us - last_watch_us > WATCH_GAP_US;
+        last_watch_us = now_us;
         bool waiting = false;
         for (uint8_t i=0; i<MAX_MEMBERS; i++) {
             if (!is_running(i)) {
@@ -189,7 +193,7 @@ void ClusterClock::wait_for_others(int64_t time_us)
             }
             waiting |= is_behind(i, time_us);
             const uint32_t sign = __atomic_load_n(&members[i].sign_of_life, __ATOMIC_RELAXED);
-            if (sign != last_sign[i]) {
+            if (sign != last_sign[i] || was_stopped) {
                 last_sign[i] = sign;
                 last_sign_us[i] = now_us;
                 continue;
@@ -208,6 +212,11 @@ void ClusterClock::wait_for_others(int64_t time_us)
 void ClusterClock::sync(uint64_t sim_time_us)
 {
     if (members == nullptr) {
+        return;
+    }
+    if (our_index != -1 && sim_time_us == last_sim_time_us) {
+        // the simulator has stopped sending data. Show no sign of life, so
+        // that the others go on without us until our clock moves again
         return;
     }
     const bool running = our_index != -1 &&

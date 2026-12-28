@@ -12,6 +12,8 @@
 #if AP_SIM_CLUSTERCLOCK_ENABLED
 
 #include <atomic>
+#include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <sys/mman.h>
@@ -33,12 +35,19 @@ protected:
         elapsed = (std::atomic<int64_t> *)mmap(nullptr, NUM_MEMBERS * sizeof(elapsed[0]), PROT_READ | PROT_WRITE,
                                                MAP_SHARED | MAP_ANONYMOUS, -1, 0);
         ASSERT_NE(elapsed, MAP_FAILED);
+        frozen = (std::atomic<bool> *)mmap(nullptr, NUM_MEMBERS * sizeof(frozen[0]), PROT_READ | PROT_WRITE,
+                                           MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+        ASSERT_NE(frozen, MAP_FAILED);
         // do not disturb a cluster which is in use
         cluster_id = getpid();
+        int fd;
         do {
             cluster_id++;
             snprintf(path, sizeof(path), "/tmp/ardupilot-sitl-cluster-v1-%u-%u", unsigned(getuid()), unsigned(cluster_id));
-        } while (access(path, F_OK) == 0);
+            fd = open(path, O_RDWR | O_CREAT | O_EXCL, 0600);
+        } while (fd == -1 && errno == EEXIST);
+        ASSERT_NE(fd, -1);
+        close(fd);
     }
 
     void TearDown() override
@@ -48,6 +57,7 @@ protected:
         }
         unlink(path);
         munmap(elapsed, NUM_MEMBERS * sizeof(elapsed[0]));
+        munmap(frozen, NUM_MEMBERS * sizeof(frozen[0]));
     }
 
     // run a member which sleeps for frame_sleep_us in each frame, and whose
@@ -67,6 +77,12 @@ protected:
             _exit(1);
         }
         while (getppid() == parent) {
+            if (frozen[index]) {
+                // a simulator which sends no data; the time does not change
+                clock.sync(start_us + elapsed[index]);
+                usleep(1000);
+                continue;
+            }
             clock.sync(start_us + elapsed[index] + FRAME_US);
             elapsed[index] += FRAME_US;
             if (elapsed[index] == restart_after_us) {
@@ -140,6 +156,7 @@ protected:
     }
 
     std::atomic<int64_t> *elapsed;  // simulated time each member has run for
+    std::atomic<bool> *frozen;      // set to stop the clock of a member which keeps running
     pid_t pids[NUM_MEMBERS] {};
     uint16_t cluster_id;
     char path[80];
@@ -198,6 +215,44 @@ TEST_F(ClusterClockTest, SeveralStoppedMembersAreDroppedTogether)
     EXPECT_GE(taken_s, 0);
     // the SITL watchdog allows 2 seconds
     EXPECT_LT(taken_s, 1.8);
+}
+
+TEST_F(ClusterClockTest, FrozenClockIsDroppedAndRejoins)
+{
+    start_member(0, 0, 0);
+    start_member(1, 0, 500);
+    ASSERT_GE(time_to_advance(1, 50000), 0);
+
+    frozen[1] = true;
+    const double taken_s = time_to_advance(0, 10 * MAX_AHEAD_US);
+    EXPECT_GE(taken_s, 0);
+    // the SITL watchdog allows 2 seconds
+    EXPECT_LT(taken_s, 1.8);
+
+    frozen[1] = false;
+    ASSERT_GE(time_to_advance(1, 50000), 0);
+    check_in_step();
+}
+
+TEST_F(ClusterClockTest, PausedClusterStaysTogether)
+{
+    start_member(0, 0, 0);
+    start_member(1, 0, 500);
+    ASSERT_GE(time_to_advance(1, 50000), 0);
+
+    signal_member(0, SIGSTOP);
+    signal_member(1, SIGSTOP);
+    usleep(1500000);
+    const int64_t paused_at = elapsed[0];
+
+    // the first to continue still waits for the other
+    signal_member(0, SIGCONT);
+    usleep(200000);
+    EXPECT_LE(elapsed[0] - paused_at, MAX_AHEAD_US);
+
+    signal_member(1, SIGCONT);
+    ASSERT_GE(time_to_advance(1, 50000), 0);
+    check_in_step();
 }
 
 TEST_F(ClusterClockTest, ClockGoingBackwardsRejoins)
