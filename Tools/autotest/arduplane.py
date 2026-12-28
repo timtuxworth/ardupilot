@@ -16222,6 +16222,7 @@ return update, 200
         # the target is turning when its heading changes faster than this
         TURNING_RATE_DEG_S = 5
         HEADING_SAMPLE_INTERVAL_S = 0.5
+        HEADING_SAMPLE_TIMEOUT_S = 10
         # roll is compared with its average over this many samples
         ROLL_AVERAGE_SAMPLES = 8
         WOBBLE_HALF_PERIOD_S = 1.65
@@ -16260,13 +16261,11 @@ return update, 200
         PROGRESS_MARGIN_M = 5
         TCP_STREAMRATE_HZ = 4  # see set_streamrate() call below
         # Wall-clock gap between reads.  A vehicle stops itself once 1024
-        # bytes are waiting on its serial0 queue, and at fifteen times
-        # realtime the two vehicles produce that in a few milliseconds, so
-        # this bounds how long either is left unread while we are not
-        # blocked on anything.  Measured on CI at 20ms: 26.3 stalls per
-        # simulated second and the target's clock still gaining 1.47x.
+        # bytes are waiting on its serial0 queue, and at a high speedup the
+        # two vehicles produce that in a few milliseconds, so this bounds how
+        # long either is left unread while we are not blocked on anything.
         DRAIN_INTERVAL_S = 0.005
-        SETTLE_REPORTS = 4          # number of distance reports after a waypoint to use relaxed threshold
+        SETTLE_REPORTS = 4          # number of distance reports after a waypoint before checking the offset
 
         target_sitl = None
         target_mav = None
@@ -16343,7 +16342,7 @@ return update, 200
             # let the wait below decide when the test has actually failed.
             self.set_parameter("FOLLP_TIMEOUT", 30)
             # The follower streams telemetry at the *simulated* rate, so the
-            # default 10Hz becomes 150Hz of wall-clock traffic at fifteen
+            # default 10Hz becomes 300Hz of wall-clock traffic at thirty
             # times realtime.  When the harness cannot read that fast enough
             # SITL stops the vehicle's main loop until its serial0 queue
             # drains (SITL_State.cpp), which freezes this vehicle's clock
@@ -16719,6 +16718,7 @@ return update, 200
             last_wobble_change = None
             wobble_high = False
             last_heading_sample = None
+            last_attitude_ms = (None, None)
             converged_reported = False
             last_target_wp = 3
             last_wp_time = None
@@ -16773,11 +16773,18 @@ return update, 200
                     while target_mav.recv_match(type='ATTITUDE', blocking=False) is not None:
                         pass
                     target_att = target_mav.messages.get('ATTITUDE', None)
-                    if (follower_gpi is not None and target_gpi is not None and follower_att is not None and
-                            target_att is not None):
+                    attitude_ms = tuple(att.time_boot_ms if att is not None else None
+                                        for att in (follower_att, target_att))
+                    # both must have been updated since the last sample
+                    fresh = all(ms is not None and ms != last_ms
+                                for ms, last_ms in zip(attitude_ms, last_attitude_ms))
+                    if fresh and follower_gpi is not None and target_gpi is not None:
+                        last_attitude_ms = attitude_ms
                         heading_samples.append((now, target_gpi.hdg * 0.01, follower_gpi.hdg * 0.01,
                                                 math.degrees(follower_att.roll), math.degrees(target_att.roll)))
                         last_heading_sample = now
+                    elif now - (last_heading_sample or tstart) > HEADING_SAMPLE_TIMEOUT_S:
+                        raise NotAchievedException("No new ATTITUDE from both vehicles for %us" % HEADING_SAMPLE_TIMEOUT_S)
 
                 # make the target's roll ring by alternating its roll limit
                 if lead_roll_wobble_deg and (last_wobble_change is None or
@@ -16803,17 +16810,17 @@ return update, 200
                     reports_since_wp += 1
                     leg_errors.setdefault(last_target_wp, []).append(ofs_err)
 
-                    # settling window: relax threshold for first SETTLE_REPORTS
-                    # reports after each waypoint transition, and before the
+                    # the offset is not checked for the first SETTLE_REPORTS
+                    # reports after each waypoint transition, or before the
                     # first waypoint is reached
                     settling = (last_wp_time is None or reports_since_wp <= SETTLE_REPORTS)
-                    effective_converge_m = OFFSET_CONVERGE_M * 3 if settling else OFFSET_CONVERGE_M
+                    limit = "settling, not checked" if settling else "limit %.0fm" % OFFSET_CONVERGE_M
 
                     self.progress(
                         "Distance report: separation=%.1fm "
-                        "offset_error=%.1fm (threshold=%.0fm) "
+                        "offset_error=%.1fm (%s) "
                         "alt follower=%.1fm target=%.1fm diff=%.1fm" % (
-                            sep, ofs_err, effective_converge_m,
+                            sep, ofs_err, limit,
                             follower_alt, target_alt, follower_alt - target_alt))
 
                     if ofs_err <= OFFSET_CONVERGE_M and not converged_reported:
@@ -18388,7 +18395,7 @@ return update, 200
             self.ScriptedArmingChecksApplet,
             self.ScriptedArmingChecksAppletEStop,
             self.ScriptedArmingChecksAppletRally,
-            Test(self.PlaneFollowApplet, speedup=50),
+            Test(self.PlaneFollowApplet, speedup=30),
             Test(self.PlaneFollowAppletTurnOffset, speedup=10),
             self.AVAILABLE_MODES,
             self.MAVLinkCommandRejections,
