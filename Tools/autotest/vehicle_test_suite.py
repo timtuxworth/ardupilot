@@ -7096,12 +7096,11 @@ class TestSuite(abc.ABC):
         else:
             raise NotAchievedException("Unhandled")
 
-    def check_fence_upload_download(self, items, mav=None):
+    def check_fence_upload_download(self, items):
         self.check_mission_item_upload_download(
             items,
             "fence",
-            mavutil.mavlink.MAV_MISSION_TYPE_FENCE,
-            mav=mav)
+            mavutil.mavlink.MAV_MISSION_TYPE_FENCE)
         if self.use_map and self.mavproxy is not None:
             self.mavproxy.send('fence list\n')
 
@@ -7123,12 +7122,11 @@ class TestSuite(abc.ABC):
         if self.use_map and self.mavproxy is not None:
             self.mavproxy.send('wp list\n')
 
-    def check_rally_upload_download(self, items, mav=None):
+    def check_rally_upload_download(self, items):
         self.check_mission_item_upload_download(
             items,
             "rally",
-            mavutil.mavlink.MAV_MISSION_TYPE_RALLY,
-            mav=mav
+            mavutil.mavlink.MAV_MISSION_TYPE_RALLY
         )
         if self.use_map and self.mavproxy is not None:
             self.mavproxy.send('rally list\n')
@@ -10664,7 +10662,10 @@ class TestSuite(abc.ABC):
         while True:
             if self.get_sim_time(mav=clock_mav) - tstart > timeout:
                 raise AutoTestTimeoutException("Did not get wanted current waypoint")
-            seq = mav.waypoint_current()
+            m = mav.recv_match(type='MISSION_CURRENT', blocking=True, timeout=1)
+            if m is None:
+                continue
+            seq = m.seq
             wp_dist = None
             try:
                 wp_dist = mav.messages['NAV_CONTROLLER_OUTPUT'].wp_dist
