@@ -953,8 +953,10 @@ class WaitAndMaintain(object):
                  comparator=None,
                  fn=None,
                  fn_interval=None,
+                 mav=None,
                  ):
         self.test_suite = test_suite
+        self.mav = mav
         self.minimum_duration = minimum_duration
         self.achieving_duration_start = None
         self.timeout = timeout
@@ -975,9 +977,9 @@ class WaitAndMaintain(object):
     def run(self):
         self.announce_test_start()
 
-        tstart = self.test_suite.get_sim_time_cached()
+        tstart = self.test_suite.get_sim_time_cached(mav=self.mav)
         while True:
-            now = self.test_suite.get_sim_time_cached()
+            now = self.test_suite.get_sim_time_cached(mav=self.mav)
             current_value = self.get_current_value()
             self.last_current_value = current_value
             if now - self.last_progress_print > self.progress_print_interval:
@@ -1130,10 +1132,7 @@ class WaitAndMaintainEKFFlags(WaitAndMaintain):
     '''Waits for EKF status flags to include required_flags and have
     error_bits *not* set.'''
     def __init__(self, test_suite, required_flags, error_bits, mav=None, **kwargs):
-        self.test_suite = test_suite
-        super(WaitAndMaintainEKFFlags, self).__init__(test_suite, **kwargs)
-        # Set self.mav AFTER super().__init__() so parent doesn't overwrite it
-        self.mav = mav
+        super(WaitAndMaintainEKFFlags, self).__init__(test_suite, mav=mav, **kwargs)
         self.required_flags = required_flags
         self.error_bits = error_bits
         self.last_EKF_STATUS_REPORT = None
@@ -1146,8 +1145,6 @@ class WaitAndMaintainEKFFlags(WaitAndMaintain):
         return f"Waiting for EKF value {self.required_flags} on SYSID {sysid}"
 
     def get_current_value(self):
-        # 2. Crucial: Pass self.mav to assert_receive_message
-        # This ensures we pull the message from the correct vehicle's buffer
         self.last_EKF_STATUS_REPORT = self.test_suite.assert_receive_message(
             'EKF_STATUS_REPORT',
             timeout=10,
@@ -2721,8 +2718,7 @@ class TestSuite(abc.ABC):
 
         self.last_sim_time_cached = 0
         self.last_sim_time_cached_wallclock = 0
-        self.last_sim_times = {}
-        self.last_sim_wall_times = {}
+        self.additional_sim_clocks = {}
 
         # to autotest we do not want to go to the internet for tiles,
         # usually.  Set this to False to gather tiles from internet in
@@ -4275,8 +4271,8 @@ class TestSuite(abc.ABC):
         try:
             # let it get through early boot, draining its output the whole
             # time so it cannot block writing to a full pty
-            tstart = time.time()
-            while time.time() - tstart < 2:
+            tstart = time.monotonic()
+            while time.monotonic() - tstart < 2:
                 self.drain_all_pexpects()
                 time.sleep(0.1)
 
@@ -4289,9 +4285,9 @@ class TestSuite(abc.ABC):
                 source_component=250 + instance,
             )
 
-            tstart = time.time()
+            tstart = time.monotonic()
             while True:
-                if time.time() - tstart > timeout:
+                if time.monotonic() - tstart > timeout:
                     raise AutoTestTimeoutException(
                         "No heartbeat from additional vehicle (sysid=%u)" % sysid)
                 self.drain_all_pexpects()
@@ -4318,6 +4314,7 @@ class TestSuite(abc.ABC):
         if mav is not None:
             if mav in self.additional_connections:
                 self.additional_connections.remove(mav)
+            self.additional_sim_clocks.pop(mav, None)
             mav.close()
         if sitl is not None:
             self.progress("Stopping additional vehicle")
@@ -5482,7 +5479,14 @@ class TestSuite(abc.ABC):
         x = connection.messages.get("SYSTEM_TIME", None)
         if x is None:
             raise NotAchievedException("No cached time available for external mav")
-        return x.time_boot_ms * 1.0e-3
+        sim_time = x.time_boot_ms * 1.0e-3
+        now = time.monotonic()
+        last_time, last_update = self.additional_sim_clocks.get(connection, (None, now))
+        if sim_time != last_time:
+            self.additional_sim_clocks[connection] = (sim_time, now)
+        elif not self.gdb and now - last_update > (300 if self.valgrind else 30):
+            raise AutoTestTimeoutException("Sim time is not updating for SYSID %u" % connection.target_system)
+        return sim_time
 
     def save_wp(self, ch=7):
         """Trigger RC Aux to save waypoint."""
@@ -8638,6 +8642,10 @@ class TestSuite(abc.ABC):
                 mission_type
         )
 
+    def command_clock_connection(self, mav):
+        """Use a separate clock only for a connection to an additional SITL."""
+        return mav if mav in self.additional_connections else self.mav
+
     def run_cmd_int(self,
                     command,
                     p1=0,
@@ -8674,7 +8682,7 @@ class TestSuite(abc.ABC):
         if target_compid is None:
             target_compid = 1
 
-        self.get_sim_time() # required for timeout in run_cmd_get_ack to work
+        self.get_sim_time(mav=self.command_clock_connection(mav))
 
         """Send a MAVLink command int."""
         if not quiet:
@@ -8810,9 +8818,10 @@ class TestSuite(abc.ABC):
                 timeout=10,
                 quiet=False,
                 mav=None):
-        if mav is None or mav is self or mav is self.mav:
+        mav = self.get_connection(mav)
+        if mav is self.mav:
             self.drain_mav()
-        self.get_sim_time()  # required for timeout in run_cmd_get_ack to work
+        self.get_sim_time(mav=self.command_clock_connection(mav))
         self.send_cmd(command,
                       p1,
                       p2,
@@ -8830,15 +8839,17 @@ class TestSuite(abc.ABC):
     def run_cmd_get_ack(self, command, want_result, timeout, quiet=False, mav=None, ignore_in_progress=None):
         # note that the caller should ensure that this cached
         # timestamp is reasonably up-to-date!
-        if mav is None:
-            mav = self.mav
+        mav = self.get_connection(mav)
+        clock_mav = self.command_clock_connection(mav)
         if ignore_in_progress is None:
             ignore_in_progress = want_result != mavutil.mavlink.MAV_RESULT_IN_PROGRESS
-        tstart = self.get_sim_time_cached()
+        tstart = self.get_sim_time_cached(mav=clock_mav)
         while True:
-            if mav != self.mav:
+            if clock_mav is not self.mav:
+                self.drain_additional_connections(exclude=mav)
+            elif mav is not self.mav:
                 self.drain_mav()
-            delta_time = self.get_sim_time_cached() - tstart
+            delta_time = self.get_sim_time_cached(mav=clock_mav) - tstart
             if delta_time > timeout:
                 raise AutoTestTimeoutException("Did not get good COMMAND_ACK within %fs" % timeout)
             m = mav.recv_match(type='COMMAND_ACK',
@@ -14560,7 +14571,8 @@ class TestSuite(abc.ABC):
             response_source = (target_sysid, target_compid)
         if isinstance(message_id, str):
             message_id = eval("mavutil.mavlink.MAVLINK_MSG_ID_%s" % message_id)
-        tstart = self.get_sim_time() # required for timeout in run_cmd_get_ack to work
+        clock_mav = self.command_clock_connection(mav)
+        tstart = self.get_sim_time(mav=clock_mav)
         self.send_poll_message(message_id, quiet=quiet, mav=mav, target_sysid=target_sysid, target_compid=target_compid, p2=p2)
         self.run_cmd_get_ack(
             mavutil.mavlink.MAV_CMD_REQUEST_MESSAGE,
@@ -14570,11 +14582,13 @@ class TestSuite(abc.ABC):
             mav=mav,
         )
         while True:
-            if self.get_sim_time_cached() - tstart > timeout:
+            if self.get_sim_time_cached(mav=clock_mav) - tstart > timeout:
                 raise NotAchievedException("Did not receive polled message")
             m = mav.recv_match(blocking=True,
                                timeout=0.1)
-            if self.mav != mav:
+            if clock_mav is not self.mav:
+                self.drain_additional_connections(exclude=mav)
+            elif mav is not self.mav:
                 self.drain_mav()
             if m is None:
                 continue
