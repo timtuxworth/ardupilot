@@ -16544,6 +16544,10 @@ return update, 200
         # long either is left unread while we are not blocked on anything.
         DRAIN_INTERVAL_S = 0.005
         SETTLE_REPORTS = 4          # number of distance reports after a waypoint before checking the offset
+        # The follower also has to settle again if one simulator is held up,
+        # which moves the vehicles' clocks apart
+        MAX_CLOCK_CHANGE_S = 1
+        MIN_CHECKED_FRACTION = 0.5  # of the reports since the first waypoint
 
         target_sitl = None
         target_mav = None
@@ -16842,6 +16846,12 @@ return update, 200
                     pass
                 return mav_conn.messages.get('GLOBAL_POSITION_INT', None)
 
+            def clock_difference_s():
+                '''return how far the follower's clock is ahead of the target's'''
+                follower_gpi = latest_gpi(self.mav)
+                target_gpi = latest_gpi(target_mav)
+                return (follower_gpi.time_boot_ms - target_gpi.time_boot_ms) * 1.0e-3
+
             def follow_offset_error_m():
                 follower_gpi = latest_gpi(self.mav)
                 if follower_gpi is None:
@@ -17000,7 +17010,10 @@ return update, 200
             converged_reported = False
             last_target_wp = 3
             last_wp_time = None
-            reports_since_wp = 0
+            reports_since_settle_start = 0
+            settled_clock_difference = None
+            num_reports = 0
+            num_checked_reports = 0
             offset_violation_streak = 0
             distance_violation_streak = 0
             final_wp = 10
@@ -17032,7 +17045,7 @@ return update, 200
                 if mav_wp is not None and mav_wp.seq != last_target_wp:
                     last_target_wp = mav_wp.seq
                     last_wp_time = self.get_sim_time_cached()
-                    reports_since_wp = 0
+                    reports_since_settle_start = 0
                     offset_violation_streak = 0
                     distance_violation_streak = 0
                     self.progress("TARGET reached waypoint %u (final_wp=%u)" % (mav_wp.seq, final_wp))
@@ -17086,13 +17099,25 @@ return update, 200
                         self.progress("Distance report failed: %s" % str(e))
                         last_report = now
                         continue
-                    reports_since_wp += 1
+                    clock_difference = clock_difference_s()
+                    if settled_clock_difference is None:
+                        settled_clock_difference = clock_difference
+                    clock_change = abs(clock_difference - settled_clock_difference)
+                    if clock_change > MAX_CLOCK_CHANGE_S:
+                        self.progress("Clocks moved %.1fs apart, settling again" % clock_change)
+                        settled_clock_difference = clock_difference
+                        reports_since_settle_start = 0
+                    reports_since_settle_start += 1
                     leg_errors.setdefault(last_target_wp, []).append(ofs_err)
 
                     # the offset is not checked for the first SETTLE_REPORTS
-                    # reports after each waypoint transition, or before the
-                    # first waypoint is reached
-                    settling = (last_wp_time is None or reports_since_wp <= SETTLE_REPORTS)
+                    # reports after each waypoint transition or clock change,
+                    # or before the first waypoint is reached
+                    settling = (last_wp_time is None or reports_since_settle_start <= SETTLE_REPORTS)
+                    if last_wp_time is not None:
+                        num_reports += 1
+                        if not settling:
+                            num_checked_reports += 1
                     if not enforce_offset:
                         limit = "not checked"
                     elif settling:
@@ -17146,6 +17171,12 @@ return update, 200
 
                 time.sleep(DRAIN_INTERVAL_S)
 
+            if enforce_offset:
+                self.progress("Offset checked in %u of %u reports" % (num_checked_reports, num_reports))
+                if num_checked_reports < num_reports * MIN_CHECKED_FRACTION:
+                    raise NotAchievedException(
+                        "Offset only checked in %u of %u reports, the vehicles' clocks keep moving apart" %
+                        (num_checked_reports, num_reports))
             for wp, errors in sorted(leg_errors.items()):
                 self.progress("Offset error on leg to WP%u: max %.1fm mean %.1fm (%u reports)" % (
                     wp, max(errors), sum(errors) / len(errors), len(errors)))
