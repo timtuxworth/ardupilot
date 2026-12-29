@@ -4240,6 +4240,7 @@ class TestSuite(abc.ABC):
         params = {
             "MAV_SYSID": sysid,
             "SIM_SPEEDUP": self.speedup,
+            "LOG_DISARMED": 1,  # as for the vehicle under test; arming can fail while a log is being opened
         }
         if param_defaults is not None:
             params.update(param_defaults)
