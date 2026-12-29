@@ -5200,6 +5200,16 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
                           for a, b in itertools.combinations(vehicles, 2))
             return errors, closest
 
+        last_position_ms = {}
+
+        def check_positions_are_new():
+            '''every vehicle must have sent its position since the last call'''
+            for sysid in vehicles:
+                position_ms = latest(sysid, "GLOBAL_POSITION_INT").time_boot_ms
+                if position_ms == last_position_ms.get(sysid):
+                    raise NotAchievedException("No new GLOBAL_POSITION_INT from vehicle %u" % sysid)
+                last_position_ms[sysid] = position_ms
+
         def clock_differences():
             lead_ms = latest(LEAD_SYSID, "GLOBAL_POSITION_INT").time_boot_ms
             return {sysid: (latest(sysid, "GLOBAL_POSITION_INT").time_boot_ms - lead_ms) * 1e-3 for sysid in offsets}
@@ -5333,6 +5343,7 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
                     raise AutoTestTimeoutException("Lead only got to waypoint %u" % wp)
                 if now - last_report >= REPORT_INTERVAL_S:
                     last_report = now
+                    check_positions_are_new()
                     errors, closest = formation()
                     report("Waypoint %u" % wp, errors, closest)
                     if wp >= FIRST_CHECKED_WP:
