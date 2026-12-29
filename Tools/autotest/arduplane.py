@@ -17004,7 +17004,7 @@ return update, 200
             last_target_wp = 3
             last_wp_time = None
             reports_since_settle_start = 0
-            settled_clock_difference = None
+            last_clock_difference = None
             num_reports = 0
             num_checked_reports = 0
             offset_violation_streak = 0
@@ -17093,13 +17093,13 @@ return update, 200
                         last_report = now
                         continue
                     clock_difference = clock_difference_s()
-                    if settled_clock_difference is None:
-                        settled_clock_difference = clock_difference
-                    clock_change = abs(clock_difference - settled_clock_difference)
+                    if last_clock_difference is None:
+                        last_clock_difference = clock_difference
+                    clock_change = abs(clock_difference - last_clock_difference)
                     if clock_change > MAX_CLOCK_CHANGE_S:
                         self.progress("Clocks moved %.1fs apart, settling again" % clock_change)
-                        settled_clock_difference = clock_difference
                         reports_since_settle_start = 0
+                    last_clock_difference = clock_difference
                     reports_since_settle_start += 1
                     leg_errors.setdefault(last_target_wp, []).append(ofs_err)
 
