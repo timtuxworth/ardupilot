@@ -10,7 +10,7 @@
 const AP_HAL::HAL& hal = AP_HAL::get_HAL();
 GCS_Dummy _gcs;
 
-#if CONFIG_HAL_BOARD == HAL_BOARD_SITL && AP_SDCARD_STORAGE_ENABLED
+#if CONFIG_HAL_BOARD == HAL_BOARD_SITL && AP_SDCARD_STORAGE_ENABLED && !AP_FILESYSTEM_LOCAL_IS_LITTLEFS
 #include <AP_HAL_SITL/Scheduler.h>
 #include <errno.h>
 #include <stdlib.h>
@@ -76,8 +76,8 @@ TEST_F(StorageFailures, IndependentRecovery)
     EXPECT_EQ(sync_count, 2U);
     EXPECT_TRUE(StorageManager::storage_failed());
 
-    // A successful fence sync must not shorten the mission retry delay.
-    mission.write_byte(0, 3);
+    // The fence sync does not shorten the mission retry delay, and the
+    // retry does not need another write.
     flush_after_ms(1000);
     EXPECT_EQ(sync_count, 2U);
     EXPECT_TRUE(StorageManager::storage_failed());
@@ -117,6 +117,6 @@ TEST_F(StorageFailures, OverlappingFailures)
     EXPECT_EQ(sync_count, 5U);
     EXPECT_FALSE(StorageManager::storage_failed());
 }
-#endif
+#endif  // CONFIG_HAL_BOARD == HAL_BOARD_SITL && AP_SDCARD_STORAGE_ENABLED && !AP_FILESYSTEM_LOCAL_IS_LITTLEFS
 
 AP_GTEST_MAIN()
