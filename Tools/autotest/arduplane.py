@@ -16672,7 +16672,7 @@ return update, 200
 
             self.progress("Sniffing multicast for target telemetry")
             group = "239.255.145.50"
-            interface = os.environ.get("SITL_MULTICAST_IF_ADDR", "0.0.0.0")
+            interface = os.environ.get("SITL_MULTICAST_IF_ADDR") or "0.0.0.0"
             decoder = mavutil.mavlink.MAVLink(None)
             decoder.robust_parsing = True
             seen = set()
