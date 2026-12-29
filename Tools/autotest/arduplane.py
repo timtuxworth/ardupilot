@@ -17170,7 +17170,8 @@ return update, 200
             (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 800, 0, 50),    # 2
             (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 800, 800, 50),  # 3
             (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 0, 800, 50),    # 4
-            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 0, 0, 50),      # 5
+            # Stay in AUTO if we reach item 4 before the command to go back to 3 arrives.
+            (mavutil.mavlink.MAV_CMD_NAV_LOITER_UNLIM, 0, 0, 50),  # 5
         ])
         self.wait_current_waypoint(2, timeout=60)
 
