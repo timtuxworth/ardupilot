@@ -458,20 +458,19 @@ void StorageAccess::flush_file(void)
             file->dirty_mask |= block_mask;
         }
     }
+    const char *file_name = type == StorageManager::StorageFence ? "Fence" : "Mission";
     if (io_fail) {
         file->last_io_fail_ms = now_ms;
         if (!file->io_failed) {
             file->io_failed = true;
-            if (++StorageManager::failed_files == 1) {
-                GCS_SEND_TEXT(MAV_SEVERITY_ERROR, "SD storage failed");
-            }
+            StorageManager::failed_files++;
+            GCS_SEND_TEXT(MAV_SEVERITY_ERROR, "%s storage failed", file_name);
         }
     } else if (all_clean && file->io_failed) {
         // only a successful sync of this file clears its failure
         file->io_failed = false;
-        if (--StorageManager::failed_files == 0) {
-            GCS_SEND_TEXT(MAV_SEVERITY_INFO, "SD storage OK");
-        }
+        StorageManager::failed_files--;
+        GCS_SEND_TEXT(MAV_SEVERITY_INFO, "%s storage OK", file_name);
     }
 }
 #endif // AP_SDCARD_STORAGE_ENABLED
