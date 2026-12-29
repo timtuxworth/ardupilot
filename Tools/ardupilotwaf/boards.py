@@ -960,6 +960,9 @@ class SITLBoard(Board):
 
         if not cfg.env.DEBUG:
             add_optimisation(env, '-O3')
+        elif not cfg.env.COVERAGE:
+            # overrides -O0, which makes SITL half as fast; coverage needs -O0
+            add_optimisation(env, '-Og')
 
         if cfg.options.asan:
             if not cfg.env.DEBUG:
