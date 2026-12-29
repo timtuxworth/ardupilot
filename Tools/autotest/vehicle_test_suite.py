@@ -4148,10 +4148,10 @@ class TestSuite(abc.ABC):
         '''temporarily stop the SITL process from running.  Note that
         simulation time will not move forward!'''
         # self.progress("Pausing SITL")
-        if sys.platform == 'cygwin':
-            # Maintain original behaviour under cygwin as SIGTSTP has not been tested
+        if sys.platform in ('cygwin', 'darwin'):
+            # macOS discards SIGTSTP for the orphaned process group created
+            # by pexpect. Keep using SIGSTOP on Cygwin as well.
             self.sitl.kill(signal.SIGSTOP)
-
         else:
             # SIGTSTP can be ignored by GDB allowing easier debugging rather than having GDB break at every pause
             # EG add:
