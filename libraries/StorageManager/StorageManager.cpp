@@ -458,7 +458,9 @@ void StorageAccess::flush_file(void)
             file->dirty_mask |= block_mask;
         }
     }
+#if AP_HAVE_GCS_SEND_TEXT
     const char *file_name = type == StorageManager::StorageFence ? "Fence" : "Mission";
+#endif
     if (io_fail) {
         file->last_io_fail_ms = now_ms;
         if (!file->io_failed) {
