@@ -900,7 +900,7 @@ function Update()
 
       -- maintain the current heading for 2 seconds until we re-establish telemetry from the target vehicle
       if (now_ms - now_follow_lost_ms) > 2000 then
-         gcs:send_text(MAV_SEVERITY.WARNING, SCRIPT_NAME_SHORT .. string.format(": follow: lost %.0f (%s) set hdg: %.0f", foll_sysid, lost_reason(), save_target_heading1))
+         gcs:send_text(MAV_SEVERITY.WARNING, SCRIPT_NAME_SHORT .. string.format(": follow: lost %.0f set hdg: %.0f (%s)", foll_sysid, save_target_heading1, lost_reason()))
          now_follow_lost_ms = now_ms
          set_vehicle_heading({heading = save_target_heading1})
       end
