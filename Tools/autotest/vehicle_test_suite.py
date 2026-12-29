@@ -4144,17 +4144,42 @@ class TestSuite(abc.ABC):
             finally:
                 physics.stop()
 
+    def sitl_under_debugger(self):
+        """Check on each pause as a debugger can attach or detach after startup."""
+        if self.gdb or self.gdbserver or self.lldb:
+            return True
+
+        if sys.platform.startswith('linux'):
+            try:
+                with open('/proc/%u/status' % self.sitl.pid, 'rb') as status:
+                    for line in status:
+                        if line.startswith(b'TracerPid:'):
+                            return line.split(b':', 1)[1].strip() != b'0'
+            except OSError:
+                pass
+        elif sys.platform == 'darwin':
+            import ctypes
+            # <sys/proc_info.h>: proc_bsdshortinfo has four uint32_t fields
+            # and a 16-byte command before pbsi_flags, 64 bytes in total.
+            PROC_PIDT_SHORTBSDINFO = 13
+            PROC_FLAG_TRACED = 2
+            info = (ctypes.c_uint32 * 16)()
+            size = ctypes.sizeof(info)
+            if ctypes.CDLL(None).proc_pidinfo(self.sitl.pid, PROC_PIDT_SHORTBSDINFO, 0, info, size) == size:
+                return bool(info[8] & PROC_FLAG_TRACED)
+
+        # Preserve debugger behaviour if we cannot establish the tracing state.
+        return True
+
     def pause_SITL(self):
         '''temporarily stop the SITL process from running.  Note that
         simulation time will not move forward!'''
-        # self.progress("Pausing SITL")
-        if sys.platform in ('cygwin', 'darwin'):
-            # macOS discards SIGTSTP for the orphaned process group created
-            # by pexpect. Keep using SIGSTOP on Cygwin as well.
+        # pexpect creates an orphaned process group where SIGTSTP can be discarded.
+        # Keep SIGSTOP on Cygwin and use it for untraced Linux and macOS children.
+        if sys.platform == 'cygwin' or not self.sitl_under_debugger():
             self.sitl.kill(signal.SIGSTOP)
         else:
-            # SIGTSTP can be ignored by GDB allowing easier debugging rather than having GDB break at every pause
-            # EG add:
+            # GDB can ignore these without interrupting the debugging session:
             # handle SIGTSTP nostop noprint pass
             # handle SIGCONT nostop noprint pass
             self.sitl.kill(signal.SIGTSTP)
