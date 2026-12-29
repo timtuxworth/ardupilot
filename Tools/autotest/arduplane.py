@@ -5861,7 +5861,9 @@ return update()
 
         # wait to no longer be in breach
         self.delay_sim_time(5, reason="fence disable to take effect")
-        self.assert_fence_disabled()
+        # Two wall-clock seconds in FBWA can put the landing approach over 5 km away.
+        self.assert_not_receive_message('FENCE_STATUS', timeout=2)
+        self.assert_fence_sys_status(True, False, True)
 
         self.fly_home_land_and_disarm(timeout=250)
         self.do_fence_disable() # Ensure the fence is disabled after test
