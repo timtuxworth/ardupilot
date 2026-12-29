@@ -17166,7 +17166,7 @@ return update, 200
 
             if enforce_offset:
                 self.progress("Offset checked in %u of %u reports" % (num_checked_reports, num_reports))
-                if num_checked_reports < num_reports * MIN_CHECKED_FRACTION:
+                if num_checked_reports == 0 or num_checked_reports < num_reports * MIN_CHECKED_FRACTION:
                     raise NotAchievedException(
                         "Offset only checked in %u of %u reports, the vehicles' clocks keep moving apart" %
                         (num_checked_reports, num_reports))
