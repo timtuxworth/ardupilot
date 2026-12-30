@@ -4186,9 +4186,15 @@ class TestSuite(abc.ABC):
     def pause_SITL(self):
         '''temporarily stop the SITL process from running.  Note that
         simulation time will not move forward!'''
+        debugging = sys.platform != 'cygwin' and self.sitl_under_debugger()
+        # On macOS LLDB takes over as the parent, so pexpect.kill() cannot
+        # waitpid() the child. Skip both signals, even if LLDB detaches mid-drain.
+        self.skip_sitl_resume = sys.platform == 'darwin' and debugging
+        if self.skip_sitl_resume:
+            return
+
         # pexpect creates an orphaned process group where SIGTSTP can be discarded.
-        # Keep SIGSTOP on Cygwin and use it for untraced Linux and macOS children.
-        if sys.platform == 'cygwin' or not self.sitl_under_debugger():
+        if not debugging:
             self.sitl.kill(signal.SIGSTOP)
         else:
             # GDB can ignore these without interrupting the debugging session:
@@ -4197,8 +4203,8 @@ class TestSuite(abc.ABC):
             self.sitl.kill(signal.SIGTSTP)
 
     def unpause_SITL(self):
-        # self.progress("Unpausing SITL")
-        self.sitl.kill(signal.SIGCONT)
+        if not self.skip_sitl_resume:
+            self.sitl.kill(signal.SIGCONT)
 
     def stop_SITL(self):
         if self.sitl is None:
