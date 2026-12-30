@@ -963,7 +963,7 @@ class SITLBoard(Board):
         elif not cfg.env.COVERAGE:
             # overrides -O0, which makes SITL half as fast; coverage needs -O0
             add_optimisation(env, '-Og')
-            if 'clang' not in cfg.env.COMPILER_CXX:
+            if 'clang' not in cfg.env.COMPILER_CXX and cfg.env.TOOLCHAIN != 'emscripten':
                 # GCC gives false positives for this at -Og
                 env.CXXFLAGS += ['-Wno-error=maybe-uninitialized']
 
