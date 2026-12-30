@@ -68,6 +68,23 @@ from pysim import json_physics
 from pysim import util
 from pysim import vehicleinfo
 
+if sys.platform == 'darwin':
+    import ctypes
+
+    # <sys/proc_info.h> and <libproc.h>
+    PROC_PIDT_SHORTBSDINFO = 13
+    PROC_FLAG_TRACED = 2
+    proc_pidinfo = ctypes.CDLL(None).proc_pidinfo
+    proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+
+    class ProcBsdShortInfo(ctypes.Structure):
+        _fields_ = [
+            ('ids_and_status', ctypes.c_uint32 * 4),
+            ('comm', ctypes.c_char * 16),
+            ('flags', ctypes.c_uint32),
+            ('credentials_and_reserved', ctypes.c_uint32 * 7),
+        ]
+
 
 # Enumeration convenience class for mavlink POSITION_TARGET_TYPEMASK
 class MAV_POS_TARGET_TYPE_MASK(enum.IntEnum):
@@ -4158,15 +4175,10 @@ class TestSuite(abc.ABC):
             except OSError:
                 pass
         elif sys.platform == 'darwin':
-            import ctypes
-            # <sys/proc_info.h>: proc_bsdshortinfo has four uint32_t fields
-            # and a 16-byte command before pbsi_flags, 64 bytes in total.
-            PROC_PIDT_SHORTBSDINFO = 13
-            PROC_FLAG_TRACED = 2
-            info = (ctypes.c_uint32 * 16)()
+            info = ProcBsdShortInfo()
             size = ctypes.sizeof(info)
-            if ctypes.CDLL(None).proc_pidinfo(self.sitl.pid, PROC_PIDT_SHORTBSDINFO, 0, info, size) == size:
-                return bool(info[8] & PROC_FLAG_TRACED)
+            if proc_pidinfo(self.sitl.pid, PROC_PIDT_SHORTBSDINFO, 0, ctypes.byref(info), size) == size:
+                return bool(info.flags & PROC_FLAG_TRACED)
 
         # Preserve debugger behaviour if we cannot establish the tracing state.
         return True
