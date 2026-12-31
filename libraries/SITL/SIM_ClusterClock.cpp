@@ -12,9 +12,11 @@
    You should have received a copy of the GNU General Public License
    along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
-#include "SIM_ClusterClock.h"
+#include "SIM_config.h"
 
 #if AP_SIM_CLUSTERCLOCK_ENABLED
+
+#include "SIM_ClusterClock.h"
 
 #include <AP_Math/AP_Math.h>
 

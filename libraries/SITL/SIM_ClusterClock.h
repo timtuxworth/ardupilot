@@ -23,15 +23,7 @@
  */
 #pragma once
 
-#include <AP_HAL/AP_HAL_Boards.h>
-
-#ifndef AP_SIM_CLUSTERCLOCK_ENABLED
-#if CONFIG_HAL_BOARD == HAL_BOARD_SITL && !defined(__EMSCRIPTEN__)
-#define AP_SIM_CLUSTERCLOCK_ENABLED 1
-#else
-#define AP_SIM_CLUSTERCLOCK_ENABLED 0
-#endif
-#endif
+#include "SIM_config.h"
 
 #if AP_SIM_CLUSTERCLOCK_ENABLED
 
