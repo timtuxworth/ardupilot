@@ -9,6 +9,8 @@
 #include <AP_Math/AP_Math.h>
 #include <SITL/SIM_ClusterClock.h>
 
+const AP_HAL::HAL& hal = AP_HAL::get_HAL();
+
 #if AP_SIM_CLUSTERCLOCK_ENABLED
 
 #include <atomic>
@@ -20,8 +22,6 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
-
-const AP_HAL::HAL& hal = AP_HAL::get_HAL();
 
 static constexpr uint8_t NUM_MEMBERS = 3;
 static constexpr int64_t FRAME_US = 1000;
