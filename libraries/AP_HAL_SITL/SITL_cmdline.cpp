@@ -291,7 +291,7 @@ void SITL_State::_parse_command_line(int argc, char * const argv[])
     int opt;
     float speedup = 1.0f;
 #if AP_SIM_CLUSTERCLOCK_ENABLED
-    int32_t cluster_id = -1;
+    int32_t cluster_id = -1;  // the ID is 16 bits; -1 if not given
 #endif  // AP_SIM_CLUSTERCLOCK_ENABLED
     float sim_rate_hz = 0;
     _instance = 0;
