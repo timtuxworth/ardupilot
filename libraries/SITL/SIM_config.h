@@ -66,7 +66,8 @@
 
 
 #ifndef AP_SIM_CLUSTERCLOCK_ENABLED
-#if !defined(__EMSCRIPTEN__)
+// not tested on other systems, such as Cygwin and the BSDs
+#if defined(__linux__) || defined(__APPLE__)
 #define AP_SIM_CLUSTERCLOCK_ENABLED (CONFIG_HAL_BOARD == HAL_BOARD_SITL)
 #else
 #define AP_SIM_CLUSTERCLOCK_ENABLED 0
