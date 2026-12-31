@@ -6747,6 +6747,18 @@ return update()
         if match is None or abs(abs(int(match.group(1))) - 45) > 5:
             raise NotAchievedException("report does not give the 45 degree roll: %s" % reports[0])
 
+    def wait_takeoff_altitude(self, altitude):
+        """Wait for the 2 m height band used by the takeoff throttle checks."""
+        # At high speedup the aircraft can climb through the whole band between
+        # polls. Read each streamed position without draining the queued samples.
+        self.wait_and_maintain_range(
+            value_name="Takeoff altitude",
+            minimum=altitude,
+            maximum=altitude+2,
+            current_value_getter=lambda: self.assert_receive_message('GLOBAL_POSITION_INT').relative_alt * 0.001,
+            drain_mav=False,
+        )
+
     def TakeoffAuto1(self):
         '''Test the behaviour of an AUTO takeoff, pt1.'''
         '''
@@ -6783,8 +6795,7 @@ return update()
         self.set_servo(7, 2000)
 
         # Wait until we're midway through the climb.
-        test_alt = 50
-        self.wait_altitude(test_alt, test_alt+2, relative=True)
+        self.wait_takeoff_altitude(50)
 
         # Ensure that by then the aircraft still goes at max allowed throttle.
         target_throttle = 1000+10*(self.get_parameter("TKOFF_THR_MAX"))
@@ -6830,8 +6841,7 @@ return update()
         self.set_servo(7, 2000)
 
         # Wait until we're midway through the climb.
-        test_alt = 50
-        self.wait_altitude(test_alt, test_alt+2, relative=True)
+        self.wait_takeoff_altitude(50)
 
         # Ensure that by then the aircraft still goes at max allowed throttle.
         target_throttle = 1000+10*(self.get_parameter("TKOFF_THR_MAX"))
@@ -6884,8 +6894,7 @@ return update()
         self.assert_servo_channel_range(3, target_throttle-10, target_throttle+10)
 
         # Ensure that after that the aircraft does not go full throttle anymore.
-        test_alt = 50
-        self.wait_altitude(test_alt, test_alt+2, relative=True)
+        self.wait_takeoff_altitude(50)
         w = vehicle_test_suite.WaitAndMaintainServoChannelValue(
             self,
             3,  # throttle
@@ -6941,8 +6950,7 @@ return update()
         self.assert_servo_channel_range(3, target_throttle-10, target_throttle+10)
 
         # Ensure that after that the aircraft still goes to maximum throttle.
-        test_alt = 50
-        self.wait_altitude(test_alt, test_alt+2, relative=True)
+        self.wait_takeoff_altitude(50)
         target_throttle = 1000+10*(self.get_parameter("TKOFF_THR_MAX"))
         self.assert_servo_channel_range(3, target_throttle-10, target_throttle+10)
 
@@ -7261,14 +7269,12 @@ return update()
         self.set_servo(7, 2000)
 
         # Check whether we're at max throttle below TKOFF_LVL_ALT.
-        test_alt = self.get_parameter("TKOFF_LVL_ALT")-10
-        self.wait_altitude(test_alt, test_alt+2, relative=True)
+        self.wait_takeoff_altitude(self.get_parameter("TKOFF_LVL_ALT")-10)
         target_throttle = 1000+10*(self.get_parameter("TKOFF_THR_MAX"))
         self.assert_servo_channel_range(3, target_throttle-10, target_throttle+10)
 
         # Check whether we're still at max throttle past TKOFF_LVL_ALT.
-        test_alt = self.get_parameter("TKOFF_LVL_ALT")+10
-        self.wait_altitude(test_alt, test_alt+2, relative=True)
+        self.wait_takeoff_altitude(self.get_parameter("TKOFF_LVL_ALT")+10)
         target_throttle = 1000+10*(self.get_parameter("TKOFF_THR_MAX"))
         self.assert_servo_channel_range(3, target_throttle-10, target_throttle+10)
 
@@ -7314,14 +7320,12 @@ return update()
         self.set_servo(7, 2000)
 
         # Check whether we're at max throttle below TKOFF_LVL_ALT.
-        test_alt = self.get_parameter("TKOFF_LVL_ALT")-10
-        self.wait_altitude(test_alt, test_alt+2, relative=True)
+        self.wait_takeoff_altitude(self.get_parameter("TKOFF_LVL_ALT")-10)
         target_throttle = 1000+10*(self.get_parameter("TKOFF_THR_MAX"))
         self.assert_servo_channel_range(3, target_throttle-10, target_throttle+10)
 
         # Check whether we've receded from max throttle past TKOFF_LVL_ALT.
-        test_alt = self.get_parameter("TKOFF_LVL_ALT")+10
-        self.wait_altitude(test_alt, test_alt+2, relative=True)
+        self.wait_takeoff_altitude(self.get_parameter("TKOFF_LVL_ALT")+10)
         thr_min = 1000+10*(self.get_parameter("TKOFF_THR_MIN"))-1
         thr_max = 1000+10*(self.get_parameter("TKOFF_THR_MAX"))-10
         self.assert_servo_channel_range(3, thr_min, thr_max)
@@ -7375,8 +7379,7 @@ return update()
         expected_takeoff_throttle = 1000+10*self.get_parameter("TKOFF_THR_MAX")
 
         # Check whether we're at max throttle below TKOFF_LVL_ALT.
-        test_alt = self.get_parameter("TKOFF_LVL_ALT")-10
-        self.wait_altitude(test_alt, test_alt+2, relative=True)
+        self.wait_takeoff_altitude(self.get_parameter("TKOFF_LVL_ALT")-10)
         w = vehicle_test_suite.WaitAndMaintainServoChannelValue(
             self,
             3,  # throttle
@@ -7387,8 +7390,7 @@ return update()
         w.run()
 
         # Check whether we're still at max throttle past TKOFF_LVL_ALT.
-        test_alt = self.get_parameter("TKOFF_LVL_ALT")+10
-        self.wait_altitude(test_alt, test_alt+2, relative=True)
+        self.wait_takeoff_altitude(self.get_parameter("TKOFF_LVL_ALT")+10)
 
         w = vehicle_test_suite.WaitAndMaintainServoChannelValue(
             self,
@@ -7428,14 +7430,12 @@ return update()
         self.arm_vehicle()
 
         # Check whether we're at max throttle below TKOFF_LVL_ALT.
-        test_alt = self.get_parameter("TKOFF_LVL_ALT")-10
-        self.wait_altitude(test_alt, test_alt+2, relative=True)
+        self.wait_takeoff_altitude(self.get_parameter("TKOFF_LVL_ALT")-10)
         target_throttle = 1000+10*(self.get_parameter("THR_MAX"))
         self.assert_servo_channel_range(3, target_throttle-10, target_throttle+10)
 
         # Check whether we're still at max throttle past TKOFF_LVL_ALT.
-        test_alt = self.get_parameter("TKOFF_LVL_ALT")+10
-        self.wait_altitude(test_alt, test_alt+2, relative=True)
+        self.wait_takeoff_altitude(self.get_parameter("TKOFF_LVL_ALT")+10)
         target_throttle = 1000+10*(self.get_parameter("THR_MAX"))
         self.assert_servo_channel_range(3, target_throttle-10, target_throttle+10)
 
