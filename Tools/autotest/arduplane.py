@@ -6789,6 +6789,7 @@ return update()
         self.load_mission("catapult.txt", strict=True)
         self.change_mode('AUTO')
 
+        target_throttle = 1000+10*self.get_parameter("TKOFF_THR_MAX")
         self.arm_vehicle()
 
         # Throw the catapult.
@@ -6798,7 +6799,6 @@ return update()
         self.wait_takeoff_altitude(50)
 
         # Ensure that by then the aircraft still goes at max allowed throttle.
-        target_throttle = 1000+10*(self.get_parameter("TKOFF_THR_MAX"))
         self.assert_servo_channel_range(3, target_throttle-10, target_throttle+10)
 
         # Wait for landing waypoint.
@@ -6835,6 +6835,7 @@ return update()
         self.load_mission("catapult.txt", strict=True)
         self.change_mode('AUTO')
 
+        target_throttle = 1000+10*self.get_parameter("TKOFF_THR_MAX")
         self.arm_vehicle()
 
         # Throw the catapult.
@@ -6844,7 +6845,6 @@ return update()
         self.wait_takeoff_altitude(50)
 
         # Ensure that by then the aircraft still goes at max allowed throttle.
-        target_throttle = 1000+10*(self.get_parameter("TKOFF_THR_MAX"))
         self.assert_servo_channel_range(3, target_throttle-10, target_throttle+10)
 
         # Wait for landing waypoint.
@@ -6883,14 +6883,15 @@ return update()
         self.load_mission("catapult.txt", strict=True)
         self.change_mode('AUTO')
 
+        target_throttle = 1000+10*self.get_parameter("TKOFF_THR_MAX")
+        max_throttle_time = self.get_parameter("TKOFF_THR_MAX_T")
         self.arm_vehicle()
 
         # Throw the catapult.
         self.set_servo(7, 2000)
 
         # Ensure that TKOFF_THR_MAX_T is respected.
-        self.delay_sim_time(self.get_parameter("TKOFF_THR_MAX_T")-1, reason="takeoff max throttle period")
-        target_throttle = 1000+10*(self.get_parameter("TKOFF_THR_MAX"))
+        self.delay_sim_time(max_throttle_time-1, reason="takeoff max throttle period")
         self.assert_servo_channel_range(3, target_throttle-10, target_throttle+10)
 
         # Ensure that after that the aircraft does not go full throttle anymore.
@@ -6898,7 +6899,7 @@ return update()
         w = vehicle_test_suite.WaitAndMaintainServoChannelValue(
             self,
             3,  # throttle
-            1000+10*self.get_parameter("TKOFF_THR_MAX")-10,
+            target_throttle-10,
             comparator=operator.lt,
             minimum_duration=1,
         )
@@ -6939,19 +6940,19 @@ return update()
         self.load_mission("catapult.txt", strict=True)
         self.change_mode('AUTO')
 
+        target_throttle = 1000+10*self.get_parameter("TKOFF_THR_MAX")
+        max_throttle_time = self.get_parameter("TKOFF_THR_MAX_T")
         self.arm_vehicle()
 
         # Throw the catapult.
         self.set_servo(7, 2000)
 
         # Ensure that TKOFF_THR_MAX_T is respected.
-        self.delay_sim_time(self.get_parameter("TKOFF_THR_MAX_T")-1, reason="takeoff max throttle period")
-        target_throttle = 1000+10*(self.get_parameter("TKOFF_THR_MAX"))
+        self.delay_sim_time(max_throttle_time-1, reason="takeoff max throttle period")
         self.assert_servo_channel_range(3, target_throttle-10, target_throttle+10)
 
         # Ensure that after that the aircraft still goes to maximum throttle.
         self.wait_takeoff_altitude(50)
-        target_throttle = 1000+10*(self.get_parameter("TKOFF_THR_MAX"))
         self.assert_servo_channel_range(3, target_throttle-10, target_throttle+10)
 
         # Wait for landing waypoint.
@@ -7263,19 +7264,19 @@ return update()
         self.change_mode("TAKEOFF")
 
         self.wait_ready_to_arm()
+        level_alt = self.get_parameter("TKOFF_LVL_ALT")
+        target_throttle = 1000+10*self.get_parameter("TKOFF_THR_MAX")
         self.arm_vehicle()
 
         # Throw the catapult.
         self.set_servo(7, 2000)
 
         # Check whether we're at max throttle below TKOFF_LVL_ALT.
-        self.wait_takeoff_altitude(self.get_parameter("TKOFF_LVL_ALT")-10)
-        target_throttle = 1000+10*(self.get_parameter("TKOFF_THR_MAX"))
+        self.wait_takeoff_altitude(level_alt-10)
         self.assert_servo_channel_range(3, target_throttle-10, target_throttle+10)
 
         # Check whether we're still at max throttle past TKOFF_LVL_ALT.
-        self.wait_takeoff_altitude(self.get_parameter("TKOFF_LVL_ALT")+10)
-        target_throttle = 1000+10*(self.get_parameter("TKOFF_THR_MAX"))
+        self.wait_takeoff_altitude(level_alt+10)
         self.assert_servo_channel_range(3, target_throttle-10, target_throttle+10)
 
         # Wait for the takeoff to complete.
@@ -7314,21 +7315,21 @@ return update()
         self.change_mode("TAKEOFF")
 
         self.wait_ready_to_arm()
+        level_alt = self.get_parameter("TKOFF_LVL_ALT")
+        target_throttle = 1000+10*self.get_parameter("TKOFF_THR_MAX")
+        thr_min = 1000+10*self.get_parameter("TKOFF_THR_MIN")-1
         self.arm_vehicle()
 
         # Throw the catapult.
         self.set_servo(7, 2000)
 
         # Check whether we're at max throttle below TKOFF_LVL_ALT.
-        self.wait_takeoff_altitude(self.get_parameter("TKOFF_LVL_ALT")-10)
-        target_throttle = 1000+10*(self.get_parameter("TKOFF_THR_MAX"))
+        self.wait_takeoff_altitude(level_alt-10)
         self.assert_servo_channel_range(3, target_throttle-10, target_throttle+10)
 
         # Check whether we've receded from max throttle past TKOFF_LVL_ALT.
-        self.wait_takeoff_altitude(self.get_parameter("TKOFF_LVL_ALT")+10)
-        thr_min = 1000+10*(self.get_parameter("TKOFF_THR_MIN"))-1
-        thr_max = 1000+10*(self.get_parameter("TKOFF_THR_MAX"))-10
-        self.assert_servo_channel_range(3, thr_min, thr_max)
+        self.wait_takeoff_altitude(level_alt+10)
+        self.assert_servo_channel_range(3, thr_min, target_throttle-10)
 
         # Wait for the takeoff to complete.
         target_alt = self.get_parameter("TKOFF_ALT")
@@ -7369,17 +7370,15 @@ return update()
         self.change_mode("TAKEOFF")
 
         self.wait_ready_to_arm()
+        level_alt = self.get_parameter("TKOFF_LVL_ALT")
+        expected_takeoff_throttle = 1000+10*self.get_parameter("TKOFF_THR_MAX")
         self.arm_vehicle()
 
         # Throw the catapult.
         self.set_servo(7, 2000)
 
-        # we expect to maintain this throttle level past the takeoff
-        # altitude through to our takeoff altitude:
-        expected_takeoff_throttle = 1000+10*self.get_parameter("TKOFF_THR_MAX")
-
         # Check whether we're at max throttle below TKOFF_LVL_ALT.
-        self.wait_takeoff_altitude(self.get_parameter("TKOFF_LVL_ALT")-10)
+        self.wait_takeoff_altitude(level_alt-10)
         w = vehicle_test_suite.WaitAndMaintainServoChannelValue(
             self,
             3,  # throttle
@@ -7390,7 +7389,7 @@ return update()
         w.run()
 
         # Check whether we're still at max throttle past TKOFF_LVL_ALT.
-        self.wait_takeoff_altitude(self.get_parameter("TKOFF_LVL_ALT")+10)
+        self.wait_takeoff_altitude(level_alt+10)
 
         w = vehicle_test_suite.WaitAndMaintainServoChannelValue(
             self,
@@ -7427,16 +7426,16 @@ return update()
         self.change_mode("TAKEOFF")
 
         self.wait_ready_to_arm()
+        level_alt = self.get_parameter("TKOFF_LVL_ALT")
+        target_throttle = 1000+10*self.get_parameter("THR_MAX")
         self.arm_vehicle()
 
         # Check whether we're at max throttle below TKOFF_LVL_ALT.
-        self.wait_takeoff_altitude(self.get_parameter("TKOFF_LVL_ALT")-10)
-        target_throttle = 1000+10*(self.get_parameter("THR_MAX"))
+        self.wait_takeoff_altitude(level_alt-10)
         self.assert_servo_channel_range(3, target_throttle-10, target_throttle+10)
 
         # Check whether we're still at max throttle past TKOFF_LVL_ALT.
-        self.wait_takeoff_altitude(self.get_parameter("TKOFF_LVL_ALT")+10)
-        target_throttle = 1000+10*(self.get_parameter("THR_MAX"))
+        self.wait_takeoff_altitude(level_alt+10)
         self.assert_servo_channel_range(3, target_throttle-10, target_throttle+10)
 
         # Wait for the takeoff to complete.
